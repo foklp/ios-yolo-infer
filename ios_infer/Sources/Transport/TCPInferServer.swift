@@ -1,8 +1,8 @@
 import Foundation
 import Network
 
-/// TCP 9000 服务端：4 字节大端长度前缀 + 协议消息体。
-/// 选 TCP 的原因：320x320 JPEG(80) 通常 25~45KB，UDP 会触发 IP 分片，
+/// 核视 CoreSight 的 TCP 9000 服务端：4 字节大端长度前缀 + 协议消息体。
+/// 320x320 JPEG(80) 通常 25~45KB，单包超过 MTU 会触发 IP 分片，
 /// 弱网/热点下丢一片整包就废；TCP 流式读取 + 长度前缀最稳。
 final class TCPInferServer {
     weak var events: InferServerEvents?
@@ -10,8 +10,8 @@ final class TCPInferServer {
     var responder: ((InferRequest, String) -> InferResponse)?
 
     private let port: NWEndpoint.Port
-    private let queue = DispatchQueue(label: "yolo.server.tcp")
-    private let inferQueue = DispatchQueue(label: "yolo.server.tcp.infer", qos: .userInitiated)
+    private let queue = DispatchQueue(label: "coresight.server.tcp")
+    private let inferQueue = DispatchQueue(label: "coresight.server.tcp.infer", qos: .userInitiated)
     private let queueKey = DispatchSpecificKey<Void>()
 
     private var listener: NWListener?
@@ -33,7 +33,7 @@ final class TCPInferServer {
                 params.allowLocalEndpointReuse = true
 
                 let listener = try NWListener(using: params, on: self.port)
-                listener.service = NWListener.Service(name: "YoloInfer", type: "_yolo320._tcp")
+                listener.service = NWListener.Service(name: "CoreSight", type: "_yolo320._tcp")
                 listener.stateUpdateHandler = { [weak self] state in
                     guard let self else { return }
                     self.queue.async {

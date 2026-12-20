@@ -1,7 +1,7 @@
 import Foundation
 import Network
 
-/// 服务端事件回调。TCP / UDP 实现都在各自的串行队列里触发，调用方需自行切回主线程。
+/// 服务端事件回调。TCP 实现在自己的串行队列里触发，调用方需自行切回主线程。
 protocol InferServerEvents: AnyObject {
     func serverDidStart(port: UInt16)
     func serverDidStop()
@@ -12,7 +12,7 @@ protocol InferServerEvents: AnyObject {
     func serverDidRejectFrame(peer: String, reason: String)
 }
 
-/// 监听端口（TCP 与 UDP 共用 9000）。
+/// 核视 CoreSight 的 TCP 监听端口。
 enum ServerPort {
     static let value: UInt16 = 9000
 }

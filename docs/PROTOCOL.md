@@ -1,14 +1,14 @@
-# 通信协议（iPhone 推理端 ↔ 平板客户端）
+# 通信协议（核视 CoreSight 推理端 ↔ 平板客户端）
 
-- 端口：**TCP 9000**（正式推理，默认） / **UDP 9000**（仅 Echo 连通性测试）
+- 端口：**TCP 9000**（正式推理）
 - 字节序：**长度前缀 = 大端（网络序）**，**消息体所有字段 = 小端**
 - 尺寸：`w = h = 320` 固定，服务端会拒收不匹配的请求
 
 ## 1. 为什么默认 TCP
 
-320x320 JPEG(quality=80) 典型 25~45KB，原始 RGB888 是 307200B。UDP 单包超过 1472B 就会 IP 分片，
+320x320 JPEG(quality=80) 典型 25~45KB，原始 RGB888 是 307200B。单包超过 MTU 就会 IP 分片，
 热点/弱网下丢一片整帧报废，且没有重传。因此正式链路用 TCP + 4 字节长度前缀；
-UDP 只在面板「Echo」模式下验证连通性和 RTT。
+核视 CoreSight 只监听 TCP 9000，不做 UDP 监听。
 
 ## 2. TCP 帧
 
@@ -21,7 +21,7 @@ UDP 只在面板「Echo」模式下验证连通性和 RTT。
 `N` 只统计消息体，不含这 4 字节。`1 <= N <= 8MB`（服务端 `Proto.maxPayload`），
 越界直接断开连接，避免恶意长度撑爆内存。
 
-UDP 模式：**一个数据报 = 一条消息体**，没有长度前缀（服务端也兼容带前缀的包）。
+iPhone 端只监听 TCP；不带长度前缀的数据报不再受理。
 
 ## 3. 请求消息体（25 字节头 + payload）
 
@@ -32,7 +32,7 @@ UDP 模式：**一个数据报 = 一条消息体**，没有长度前缀（服务
 | 8 | 8 | u64 LE | ts_ms | 客户端发送时刻（毫秒）。服务端**原样回填**，客户端用 `now - ts_ms` 算 RTT，两端无需对时 |
 | 16 | 2 | u16 LE | w | 固定 320 |
 | 18 | 2 | u16 LE | h | 固定 320 |
-| 20 | 1 | u8 | fmt | 1=JPEG, 2=RGB888, 3=Echo（payload 可为空或 1KB 测试包，服务端不校验内容）, 4=RGB565 小端 |
+| 20 | 1 | u8 | fmt | 1=JPEG, 2=RGB888, 3=兼容测试包（不回推理）, 4=RGB565 小端 |
 | 21 | 4 | u32 LE | len | payload 字节数，必须等于实际剩余长度 |
 | 25 | len | bytes | payload | JPEG 码流、RGB888（w*h*3）或 RGB565（w*h*2）原始像素 |
 
@@ -50,8 +50,8 @@ UDP 模式：**一个数据报 = 一条消息体**，没有长度前缀（服务
 - 坐标位于 **320x320 输入空间**，原点左上，单位像素，已裁剪到 `[0,320]`
 - `class_id` 存成 f32（按协议要求 6 个 float），客户端 `toInt()`
 - 按 score 降序，服务端已完成 conf 0.25 / NMS 0.45
-- Echo 请求固定返回 `count = 0, infer_ms = 0`，用于纯 RTT 测量
-- Echo 的 1KB 测试包用 `fmt=3` 走同一套 TCP 帧；服务端原样回填 `seq` 与 `ts_ms` 作为确认，
+- `fmt=3` 的兼容包固定返回 `count = 0, infer_ms = 0`，用于纯 RTT 测量
+- 兼容测试包用 `fmt=3` 走同一套 TCP 帧；服务端原样回填 `seq` 与 `ts_ms` 作为确认，
   响应体不带 payload（结构里没有 payload 字段）。客户端校验 `seq` 与 `ts_ms` 后计算 RTT
 
 ## 5. 一次完整往返（示例）
@@ -82,7 +82,7 @@ S -> C  [00 00 00 16]                    # 22 字节消息体，count=0
 
 ## 7. 自测顺序（建议）
 
-1. 面板切 **Echo**，`python3 tools/verify_protocol.py --selftest` 先确认本地编解码
-2. `python3 tools/verify_protocol.py --host <iPhone IP> --mode echo --count 20` 看 RTT
-3. 放 `.onnx` / `.mlpackage`，面板切 **推理**，再跑 `--mode infer --image frame.jpg`
-4. 最后接安卓端，核对同一张图的框与安卓本机推理结果是否一致
+1. `python3 tools/verify_protocol.py --selftest` 先确认本地编解码
+2. 放 `.onnx` / `.mlpackage`，iPhone 端启动监听后跑 `--mode infer --image frame.jpg`
+3. 最后接安卓端，核对同一张图的框与安卓本机推理结果是否一致
+4. 类目过滤在 iPhone 端面板勾选，未勾选类目不会出现在回包里

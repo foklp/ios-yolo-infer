@@ -5,7 +5,6 @@ import Foundation
 /// 帧封装（TCP 9000）：
 ///   [ u32 大端 长度 N ][ N 字节消息体 ]
 ///   长度 N 只统计消息体，不含这 4 字节前缀；N 上限 `Proto.maxPayload`。
-/// UDP 9000：无长度前缀，一个数据报 = 一条消息体。
 ///
 /// 消息体字节序：全部小端（little-endian）。
 ///
@@ -34,7 +33,7 @@ enum Proto {
     enum Format: UInt8 {
         case jpeg = 1
         case rgb888 = 2
-        /// 纯连通性测试：payload 为空，服务端不回推理，只回空检测。
+        /// 兼容旧客户端的连通性测试包：不做推理，回空结果。
         case echo = 3
         /// 320x320 RGB565，小端，每像素 2 字节。
         case rgb565 = 4
@@ -98,8 +97,6 @@ struct InferRequest {
     let height: UInt16
     let format: Proto.Format
     let payload: Data
-
-    var isEcho: Bool { format == .echo }
 
     func encoded() -> Data {
         var d = Data(capacity: Proto.requestHeaderSize + payload.count)

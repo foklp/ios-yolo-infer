@@ -1,4 +1,4 @@
-# ios_infer — iPhone 14 Pro 当局域网推理端
+# 核视 CoreSight — iPhone 14 Pro 当局域网推理端
 
 把 iPhone 14 Pro (A16) 当前台推理服务器：平板通过热点把 **320x320 ROI** 发过来，
 iPhone 跑**原版 320 ONNX**（不量化/不降分辨率）后回检测框。
@@ -28,13 +28,13 @@ git add -A && git commit -m "add ios infer server" && git push
 
 2. Actions 里等 `iOS Build (unsigned IPA)` 跑完，下 artifact 里的 `.ipa`
 3. 用 Sideloadly / AltStore / Feather 自签装机 → 手机开热点 → App 面板看「本机 IP」
-4. 先切 **Echo** 验证 RTT，再切 **推理**；平板连 `<手机IP>:9000`
+4. 平板连 `<手机IP>:9000`，iPhone 端只监听 TCP 9000 并回推理结果
 
 PC 侧不用装机也能先验证链路：
 
 ```bash
 python3 tools/verify_protocol.py --selftest
-python3 tools/verify_protocol.py --host 172.20.10.2 --mode echo --count 20
+python3 tools/verify_protocol.py --host 172.20.10.2 --mode infer --image frame.jpg
 python3 tools/verify_protocol.py --host 172.20.10.2 --mode infer --image frame.jpg
 ```
 
@@ -42,13 +42,13 @@ python3 tools/verify_protocol.py --host 172.20.10.2 --mode infer --image frame.j
 
 ```
 ios_infer/
-├── project.yml              # xcodegen：Core ML / Echo 构建（无三方依赖）
+├── project.yml              # xcodegen：Core ML 构建（无三方依赖）
 ├── project-ort.yml          # xcodegen：ONNX Runtime 构建（NuGet xcframework）
 ├── Models/README.md         # 模型放置路径与真实模型信息
 ├── Sources/
 │   ├── App.swift            # 前台常亮 + 前后台生命周期
 │   ├── Protocol/            # 二进制协议 + 后处理（2100 anchors 与 [1,N,6] end2end）
-│   ├── Transport/           # TCP 9000（长度前缀）+ UDP 9000（echo）
+│   ├── Transport/           # TCP 9000（长度前缀）
 │   ├── Inference/           # InferenceEngine 抽象 / Core ML / ORT 包装
 │   ├── Support/             # JPEG→320 pixelBuffer、本机 IP
 │   └── UI/                  # 面板：状态/收包数/infer_ms/回包 ms/对端 IP
@@ -57,7 +57,7 @@ ios_infer/
 .github/workflows/ios-build.yml   # Release 模型下载 → 转换 / ORT IPA + 自签说明
 .github/scripts/fetch_model.sh    # 从 Release model-v1 下载原版 ONNX
 tools/convert_onnx_to_coreml.py   # 原样 320 转换，不量化（onnxsim + coremltools）
-tools/verify_protocol.py          # 协议参考实现 + echo/infer 压测 + mock 服务端
+tools/verify_protocol.py          # 协议参考实现 + infer 压测 + mock 服务端
 android/                          # 最小 Android App（USE_IOS_INFER 默认关）
 ├── app/src/main/java/com/example/yolo/infer/
 │   ├── IosProtocol.kt            # 纯 Kotlin 协议编解码 + Roi 映射（可单测）
@@ -76,7 +76,7 @@ docs/ANDROID_INTEGRATION.md       # 安卓接入与一致性核对
 |------|------|
 | 原版 320 ONNX、不量化不改结构 | 模型原文件直接进 Bundle（ORT 版）；Core ML 脚本 `compute_precision=FLOAT32` + 输入断言 320 |
 | 前台亮屏运行 | `isIdleTimerDisabled = true`，进入后台主动释放端口并提示 |
-| UDP 9000 或 TCP 9000 + 长度前缀 | 默认 TCP（4 字节大端长度前缀），UDP 保留作 echo |
+| TCP 9000 + 长度前缀 | 只保留 TCP（4 字节大端长度前缀），不做 UDP 监听 |
 | 协议字段 | `Sources/Protocol/Proto.swift`，25B 请求头 / 22B 响应头 |
 | 推理优先级 A→B | 先试 ONNX Runtime（含 Core ML EP 探测，失败回退 CPU），Core ML 作备选 |
 | 后处理 | 9 类、conf 0.25、NMS 0.45、类别内抑制；兼容本模型 `[1,300,6]` end2end 与 2100 anchors |

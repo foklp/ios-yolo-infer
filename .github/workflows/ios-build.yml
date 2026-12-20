@@ -54,7 +54,7 @@ jobs:
             ls -lh ios_infer/Models
           else
             echo "has_onnx=false" >> "$GITHUB_OUTPUT"
-            echo "::warning::未拿到 .onnx 模型（fetch rc=${rc}）：本次不转换，IPA 只能跑 Echo"
+            echo "::warning::未拿到 .onnx 模型（fetch rc=${rc}）：本次不转换，IPA 只能回空结果"
           fi
 
       - name: Setup Python
@@ -110,7 +110,7 @@ jobs:
 
   # ================================================================ 2) 默认 IPA（Core ML / Echo）
   build-coreml:
-    name: Core ML / Echo unsigned IPA
+    name: Core ML unsigned IPA
     needs: [convert-coreml]
     runs-on: macos-latest
     steps:
@@ -154,7 +154,7 @@ jobs:
             echo "has_model=true" >> "$GITHUB_OUTPUT"
           else
             echo "has_model=false" >> "$GITHUB_OUTPUT"
-            echo "::warning::没有模型，产出 Echo-only IPA（协议链路仍可验证）"
+            echo "::warning::没有模型，产出空结果 IPA（协议链路仍可验证）"
           fi
 
       - name: Pack .mlmodelc (for iPhone sandbox / manual injection)
@@ -207,24 +207,24 @@ jobs:
             cp -R Models/Yolo320.mlmodelc "${APP}/"
             echo "已注入模型: ${APP}/Yolo320.mlmodelc"
           else
-            echo "::warning::IPA 不含模型，仅 Echo 可用"
+            echo "::warning::IPA 不含模型，只回空结果"
           fi
 
           /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "${APP}/Info.plist" || true
-          lipo -info "${APP}/YoloInfer" || true
+          lipo -info "${APP}/CoreSight" || true
           ls -la "${APP}"
 
-          rm -rf Payload YoloInfer-CoreML-unsigned.ipa
+          rm -rf Payload CoreSight-unsigned.ipa
           mkdir -p Payload
           cp -R "${APP}" Payload/
-          zip -qry YoloInfer-CoreML-unsigned.ipa Payload
-          ls -lh YoloInfer-CoreML-unsigned.ipa
+          zip -qry CoreSight-unsigned.ipa Payload
+          ls -lh CoreSight-unsigned.ipa
 
       - name: Upload unsigned IPA
         uses: actions/upload-artifact@v4
         with:
-          name: YoloInfer-CoreML-unsigned
-          path: ios_infer/YoloInfer-CoreML-unsigned.ipa
+          name: CoreSight-unsigned
+          path: ios_infer/CoreSight-unsigned.ipa
           if-no-files-found: error
           retention-days: 30
 
@@ -257,7 +257,7 @@ jobs:
           if ls ios_infer/Models/*.onnx >/dev/null 2>&1; then
             echo "将直接加载原版 ONNX（不转换、不量化）"
           else
-            echo "::warning::没有拿到 .onnx（fetch rc=${rc}），ORT 版本只能跑 Echo"
+            echo "::warning::没有拿到 .onnx（fetch rc=${rc}），ORT 版本只回空结果"
           fi
           ls -lh ios_infer/Models || true
 
@@ -314,21 +314,21 @@ jobs:
             cp "${ONNX}" "${APP}/"
             echo "已注入 ONNX: ${APP}/$(basename "${ONNX}")"
           else
-            echo "::warning::IPA 不含 .onnx，仅 Echo 可用"
+            echo "::warning::IPA 不含 .onnx，只回空结果"
           fi
 
           ls -la "${APP}"
-          rm -rf Payload YoloInfer-ORT-unsigned.ipa
+          rm -rf Payload CoreSight-ORT-unsigned.ipa
           mkdir -p Payload
           cp -R "${APP}" Payload/
-          zip -qry YoloInfer-ORT-unsigned.ipa Payload
-          ls -lh YoloInfer-ORT-unsigned.ipa
+          zip -qry CoreSight-ORT-unsigned.ipa Payload
+          ls -lh CoreSight-ORT-unsigned.ipa
 
       - name: Upload unsigned IPA
         uses: actions/upload-artifact@v4
         with:
-          name: YoloInfer-ORT-unsigned
-          path: ios_infer/YoloInfer-ORT-unsigned.ipa
+          name: CoreSight-ORT-unsigned
+          path: ios_infer/CoreSight-ORT-unsigned.ipa
           if-no-files-found: warn
           retention-days: 30
 
@@ -343,17 +343,17 @@ jobs:
         run: |
           cat >> "$GITHUB_STEP_SUMMARY" <<'EOF'
           ## 产物
-          - `YoloInfer-CoreML-unsigned`：Core ML / Echo IPA；若 ONNX 转换成功会自动注入 `Yolo320.mlmodelc`
+          - `CoreSight-unsigned`：核视 CoreSight（Core ML）IPA；若 ONNX 转换成功会自动注入 `Yolo320.mlmodelc`
           - `yolo320-mlmodelc`：编译好的 Core ML 模型（可直接放 iPhone 沙盒 Documents）
-          - `YoloInfer-ORT-unsigned`：ONNX Runtime 版，直接吃原版 81.6MB ONNX（不改模型结构，含模型时优先用这个）
+          - `CoreSight-ORT-unsigned`：核视 CoreSight（ONNX Runtime 版），直接吃原版 81.6MB ONNX（不改模型结构，含模型时优先用这个）
 
           ## 模型放哪里
-          - **打进 IPA**：`Payload/YoloInfer.app/Yolo320.mlmodelc`（Core ML）或 `Payload/YoloInfer.app/烨_八宝粥_1113_320x320.onnx`（ORT）
+          - **打进 IPA**：`Payload/CoreSight.app/Yolo320.mlmodelc`（Core ML）或 `Payload/CoreSight.app/烨_八宝粥_1113_320x320.onnx`（ORT）
           - **iPhone 沙盒**：`/var/mobile/Containers/Data/Application/<UUID>/Documents/Yolo320.mlmodelc`，重启 App 生效
           - 详见 `docs/MODEL_AND_SIGNING.md`
 
           ## 自签安装（iPhone 14 Pro / iOS 16+，免费 Apple ID 即可）
-          1. 下载 `YoloInfer-CoreML-unsigned.ipa`
+          1. 下载 `CoreSight-unsigned.ipa`
           2. 任选 Sideloadly / AltStore / Feather / ESign 重签安装
           3. 首次启动允许「本地网络」权限，保持前台亮屏
           EOF

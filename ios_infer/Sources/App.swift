@@ -1,8 +1,15 @@
 import SwiftUI
 import UIKit
 
+/// 统一品牌信息：界面标题与日志 TAG。
+enum CoreSightInfo {
+    static let name = "核视 CoreSight"
+    static let navTitle = "核视 · 推理端"
+    static let logTag = "CoreSight"
+}
+
 @main
-struct YoloInferApp: App {
+struct CoreSightApp: App {
     @StateObject private var viewModel = ServerViewModel()
     @Environment(\.scenePhase) private var scenePhase
 
