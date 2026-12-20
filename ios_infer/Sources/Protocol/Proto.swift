@@ -36,6 +36,8 @@ enum Proto {
         case rgb888 = 2
         /// 纯连通性测试：payload 为空，服务端不回推理，只回空检测。
         case echo = 3
+        /// 320x320 RGB565，小端，每像素 2 字节。
+        case rgb565 = 4
     }
 }
 

@@ -7,17 +7,23 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.Typeface
+import android.media.projection.MediaProjectionManager
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.provider.Settings
 import android.text.InputType
 import android.view.View
 import android.view.ViewGroup
+import android.widget.AdapterView
+import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
+import android.widget.Spinner
 import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
@@ -30,8 +36,11 @@ class MainActivity : Activity() {
 
     private companion object {
         const val REQ_PICK_IMAGE = 1001
+        const val REQ_SCREEN_CAPTURE = 1002
         const val PREF = "ios_infer"
         const val KEY_USE = "use_ios_infer"
+        const val KEY_LATEST_ONLY = "latest_response_only"
+        const val KEY_PAYLOAD_SELECTION = "payload_selection"
         const val KEY_HOST = "host"
         const val KEY_PORT = "port"
         const val MAX_LOGS = 20
@@ -61,14 +70,25 @@ class MainActivity : Activity() {
 
     // 控件
     private lateinit var switchIos: Switch
+    private lateinit var switchLatestOnly: Switch
+    private lateinit var spinnerPayload: Spinner
     private lateinit var editHost: EditText
     private lateinit var editPort: EditText
     private lateinit var btnEcho: Button
     private lateinit var btnPick: Button
     private lateinit var btnInfer: Button
+    private lateinit var btnLive: Button
     private lateinit var tvPanel: TextView
     private lateinit var tvLog: TextView
     private lateinit var overlay: PreviewOverlayView
+    private var pendingLiveStart = false
+
+    private val liveRefresh = object : Runnable {
+        override fun run() {
+            refreshUi()
+            mainHandler.postDelayed(this, 500)
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -80,6 +100,16 @@ class MainActivity : Activity() {
                 ?: IosInferConfig.DEFAULT_HOST,
             port = prefs.getInt(KEY_PORT, IosInferConfig.DEFAULT_PORT)
         )
+        mainHandler.post(liveRefresh)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (pendingLiveStart && Settings.canDrawOverlays(this)) {
+            pendingLiveStart = false
+            requestScreenCapture()
+        }
+        refreshUi()
     }
 
     override fun onDestroy() {
@@ -114,6 +144,21 @@ class MainActivity : Activity() {
             setPadding(0, dp(10), 0, dp(4))
         }
         root.addView(switchIos)
+
+        switchLatestOnly = Switch(this).apply {
+            text = "仅接受最新请求回包（串行防旧框覆盖）"
+            textSize = 14f
+        }
+        root.addView(switchLatestOnly)
+
+        spinnerPayload = Spinner(this).apply {
+            adapter = ArrayAdapter(
+                this@MainActivity,
+                android.R.layout.simple_spinner_item,
+                listOf("载荷：自动对比选最快", "JPEG70", "JPEG80", "RGB565", "RGB888")
+            ).apply { setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item) }
+        }
+        root.addView(spinnerPayload)
 
         // IP / 端口
         val endpointRow = LinearLayout(this).apply {
@@ -173,9 +218,19 @@ class MainActivity : Activity() {
         buttonRow.addView(btnInfer)
         root.addView(buttonRow)
 
+        btnLive = Button(this).apply {
+            text = "开始实时采集"
+            textSize = 14f
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        }
+        root.addView(btnLive)
+
         // 面板
         tvPanel = TextView(this).apply {
-            textSize = 14f
+            textSize = 12f
             setTextColor(0xFF1B2430.toInt())
             setTypeface(Typeface.MONOSPACE)
             setBackgroundColor(Color.WHITE)
@@ -219,6 +274,7 @@ class MainActivity : Activity() {
         switchIos.setOnCheckedChangeListener { _, checked ->
             prefs.edit().putBoolean(KEY_USE, checked).apply()
             if (!checked) {
+                stopLiveCapture()
                 io.execute { client.close() }
                 connState = "未连接（USE_IOS_INFER 已关闭）"
                 appendLog("USE_IOS_INFER 关闭，断开 iOS 连接")
@@ -227,15 +283,31 @@ class MainActivity : Activity() {
             }
             refreshUi()
         }
+        switchLatestOnly.setOnCheckedChangeListener { _, checked ->
+            prefs.edit().putBoolean(KEY_LATEST_ONLY, checked).apply()
+            ScreenCaptureService.setLatestOnly(checked)
+            refreshUi()
+        }
+        spinnerPayload.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
+                prefs.edit().putInt(KEY_PAYLOAD_SELECTION, position).apply()
+                ScreenCaptureService.setPayloadSelection(position)
+            }
+
+            override fun onNothingSelected(parent: AdapterView<*>?) = Unit
+        }
         btnEcho.setOnClickListener { runEcho() }
         btnPick.setOnClickListener { pickImage() }
         btnInfer.setOnClickListener { onInferClicked() }
+        btnLive.setOnClickListener { toggleLiveCapture() }
     }
 
     private fun initState() {
         editHost.setText(prefs.getString(KEY_HOST, IosInferConfig.DEFAULT_HOST))
         editPort.setText(prefs.getInt(KEY_PORT, IosInferConfig.DEFAULT_PORT).toString())
         switchIos.isChecked = prefs.getBoolean(KEY_USE, IosInferConfig.USE_IOS_INFER)
+        switchLatestOnly.isChecked = prefs.getBoolean(KEY_LATEST_ONLY, false)
+        spinnerPayload.setSelection(prefs.getInt(KEY_PAYLOAD_SELECTION, 0))
         refreshUi()
         appendLog("就绪：默认地址 ${IosInferConfig.DEFAULT_HOST}:${IosInferConfig.DEFAULT_PORT}（TCP）")
     }
@@ -246,19 +318,45 @@ class MainActivity : Activity() {
         val host = editHost.text.toString().trim().ifEmpty { IosInferConfig.DEFAULT_HOST }
         val port = editPort.text.toString().trim().toIntOrNull() ?: IosInferConfig.DEFAULT_PORT
 
+        val live = ScreenCaptureService.latestSnapshot
+        val shownRtt = if (live.running) live.rttMs else lastRttMs
+        val shownInfer = if (live.running) live.inferMs else lastInferMs
+        val shownBoxes = if (live.running) live.boxes else lastDetCount
+
         tvPanel.text = buildString {
-            append("iOS 连接状态: ").append(connState).append('\n')
-            append("RTT: ").append(lastRttMs?.let { "$it ms" } ?: "-").append('\n')
-            append("iOS infer_ms: ").append(lastInferMs?.let { "$it ms" } ?: "-").append('\n')
-            append("收包数: ").append(recvCount).append('\n')
+            append("iOS 连接状态: ").append(if (live.running) live.status else connState).append('\n')
+            append("采集 fps: ").append(String.format(Locale.US, "%.1f", live.captureFps))
+            append("  |  发送 fps: ").append(String.format(Locale.US, "%.1f", live.sendFps)).append('\n')
+            append("iOS RTT: ").append(shownRtt?.let { "$it ms" } ?: "-").append('\n')
+            append("iOS infer_ms: ").append(shownInfer?.let { "$it ms" } ?: "-").append('\n')
+            append("当前框数: ").append(shownBoxes)
+            append("  |  收包数: ").append(if (live.running) live.receivedFrames else recvCount).append('\n')
+            append("载荷: ").append(live.payloadMode)
+            append("  |  编码+裁剪: ").append(String.format(Locale.US, "%.2f", live.encodeMs)).append(" ms\n")
+            append("发送写: ").append(String.format(Locale.US, "%.2f", live.sendMs)).append(" ms")
+            append("  |  回包等待: ").append(String.format(Locale.US, "%.2f", live.waitMs)).append(" ms\n")
+            append("真实 e2e(采集→画框): ")
+                .append(live.e2eMs?.let { String.format(Locale.US, "%.1f ms", it) } ?: "-").append('\n')
+            append("丢帧数: ").append(live.droppedFrames)
+            append("  |  旧回包丢弃: ").append(live.staleResponses).append('\n')
+            append("时间戳ms 采集: ").append(live.captureTimestampMs).append('\n')
+            append("发送: ").append(live.sendTimestampMs)
+                .append("  回包: ").append(live.receiveTimestampMs).append('\n')
+            append("画框: ").append(live.drawTimestampMs).append('\n')
+            append("累计: 采 ").append(live.captureFrames).append(" / 发 ").append(live.sentFrames).append('\n')
             append("目标地址: ").append(host).append(':').append(port).append(" (TCP)\n")
             append("USE_IOS_INFER: ").append(if (switchIos.isChecked) "开" else "关")
-            append("  |  最近: ").append(lastMode).append(" / ").append(lastDetCount).append(" 框")
+            append("  |  仅最新回包: ").append(if (switchLatestOnly.isChecked) "开" else "关").append('\n')
+            append("模式: ").append(if (live.running) "实时 320 ROI 串行" else lastMode).append('\n')
+            append(live.benchmarkSummary)
         }
 
-        btnEcho.isEnabled = !busy
-        btnPick.isEnabled = !busy
-        btnInfer.isEnabled = !busy && switchIos.isChecked
+        val manualEnabled = !busy && !live.running
+        btnEcho.isEnabled = manualEnabled
+        btnPick.isEnabled = manualEnabled
+        btnInfer.isEnabled = manualEnabled && switchIos.isChecked
+        btnLive.isEnabled = switchIos.isChecked || live.running
+        btnLive.text = if (live.running) "停止实时采集" else "开始实时采集"
     }
 
     private fun setBusy(value: Boolean) {
@@ -285,6 +383,73 @@ class MainActivity : Activity() {
         }
         prefs.edit().putString(KEY_HOST, host).putInt(KEY_PORT, port).apply()
         return host to port
+    }
+
+    // ------------------------------------------------------ 实时采集 / 悬浮窗
+
+    private fun toggleLiveCapture() {
+        if (ScreenCaptureService.latestSnapshot.running) {
+            stopLiveCapture()
+            return
+        }
+        if (!switchIos.isChecked) {
+            toast("请先打开 USE_IOS_INFER")
+            return
+        }
+        if (readEndpoint() == null) return
+        if (!Settings.canDrawOverlays(this)) {
+            pendingLiveStart = true
+            toast("请允许悬浮窗，用于在屏幕上画检测框")
+            startActivity(
+                Intent(
+                    Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                    Uri.parse("package:$packageName")
+                )
+            )
+            return
+        }
+        requestScreenCapture()
+    }
+
+    private fun requestScreenCapture() {
+        val manager = getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+        appendLog("请求屏幕采集权限")
+        startActivityForResult(manager.createScreenCaptureIntent(), REQ_SCREEN_CAPTURE)
+    }
+
+    private fun startLiveCapture(resultCode: Int, data: Intent) {
+        val (host, port) = readEndpoint() ?: return
+        val intent = Intent(this, ScreenCaptureService::class.java).apply {
+            action = ScreenCaptureService.ACTION_START
+            putExtra(ScreenCaptureService.EXTRA_RESULT_CODE, resultCode)
+            putExtra(ScreenCaptureService.EXTRA_RESULT_DATA, data)
+            putExtra(ScreenCaptureService.EXTRA_HOST, host)
+            putExtra(ScreenCaptureService.EXTRA_PORT, port)
+            putExtra(
+                ScreenCaptureService.EXTRA_LATEST_ONLY,
+                switchLatestOnly.isChecked
+            )
+            putExtra(
+                ScreenCaptureService.EXTRA_PAYLOAD_SELECTION,
+                spinnerPayload.selectedItemPosition
+            )
+        }
+        try {
+            if (Build.VERSION.SDK_INT >= 26) startForegroundService(intent) else startService(intent)
+            appendLog("实时闭环启动：$host:$port，Native 320 ROI，四载荷测速，串行")
+        } catch (e: Exception) {
+            appendLog("实时启动失败: ${e.message ?: e.javaClass.simpleName}")
+            toast("启动失败：${e.message ?: e.javaClass.simpleName}")
+        }
+    }
+
+    private fun stopLiveCapture() {
+        if (!ScreenCaptureService.latestSnapshot.running) return
+        startService(
+            Intent(this, ScreenCaptureService::class.java)
+                .setAction(ScreenCaptureService.ACTION_STOP)
+        )
+        appendLog("停止实时采集")
     }
 
     // ------------------------------------------------------------------ Echo
@@ -349,6 +514,14 @@ class MainActivity : Activity() {
     @Deprecated("Activity 原生 API，避免引入 AndroidX")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQ_SCREEN_CAPTURE) {
+            if (resultCode == RESULT_OK && data != null) {
+                startLiveCapture(resultCode, data)
+            } else {
+                appendLog("用户取消了屏幕采集授权")
+            }
+            return
+        }
         if (requestCode != REQ_PICK_IMAGE || resultCode != RESULT_OK) return
         val uri: Uri = data?.data ?: return
 

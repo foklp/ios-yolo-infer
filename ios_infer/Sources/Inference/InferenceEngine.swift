@@ -132,6 +132,8 @@ final class InferCore {
     private let engine: InferenceEngine?
     private let lock = NSLock()
     private var mode: InferMode = .echo
+    /// 引擎与 EP Session 在 InferCore 生命周期内常驻；这里只跳过首帧预热统计。
+    private var completedInferences = 0
 
     init(engine: InferenceEngine?) {
         self.engine = engine
@@ -164,11 +166,13 @@ final class InferCore {
         let start = DispatchTime.now()
         let detections = (try? engine.infer(pixelBuffer: pixelBuffer)) ?? []
         let elapsed = TimeUtil.msSince(start)
+        let isWarmup = completedInferences == 0
+        completedInferences += 1
 
         return InferResponse(
             seq: request.seq,
             tsMs: request.tsMs,
-            inferMs: UInt32(max(0, elapsed.rounded())),
+            inferMs: isWarmup ? 0 : UInt32(max(0, elapsed.rounded())),
             detections: detections
         )
     }
@@ -181,6 +185,13 @@ final class InferCore {
         case .rgb888:
             return ImageDecoder.pixelBuffer(
                 fromRGB: request.payload,
+                width: Int(request.width),
+                height: Int(request.height),
+                size: size
+            )
+        case .rgb565:
+            return ImageDecoder.pixelBuffer(
+                fromRGB565: request.payload,
                 width: Int(request.width),
                 height: Int(request.height),
                 size: size

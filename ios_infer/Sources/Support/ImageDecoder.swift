@@ -4,7 +4,7 @@ import Foundation
 import ImageIO
 import UIKit
 
-/// 把 JPEG / RGB888 转成 320x320 BGRA CVPixelBuffer，供 Core ML 与 ORT 使用。
+/// 把 JPEG / RGB888 / RGB565 转成 320x320 BGRA CVPixelBuffer，供 Core ML 与 ORT 使用。
 enum ImageDecoder {
     static func makePixelBuffer(width: Int, height: Int) -> CVPixelBuffer? {
         let attrs: [CFString: Any] = [
@@ -32,23 +32,57 @@ enum ImageDecoder {
     }
 
     static func pixelBuffer(fromRGB data: Data, width: Int, height: Int, size: Int) -> CVPixelBuffer? {
-        guard width > 0, height > 0, data.count >= width * height * 3 else { return nil }
-        guard let provider = CGDataProvider(data: data as CFData) else { return nil }
-        let bitmapInfo = CGBitmapInfo(rawValue: CGImageAlphaInfo.none.rawValue)
-        guard let cg = CGImage(
-            width: width,
-            height: height,
-            bitsPerComponent: 8,
-            bitsPerPixel: 24,
-            bytesPerRow: width * 3,
-            space: CGColorSpaceCreateDeviceRGB(),
-            bitmapInfo: bitmapInfo,
-            provider: provider,
-            decode: nil,
-            shouldInterpolate: true,
-            intent: .defaultIntent
-        ) else { return nil }
-        return pixelBuffer(from: cg, size: size)
+        guard width == size, height == size, data.count >= width * height * 3,
+              let pb = makePixelBuffer(width: size, height: size)
+        else { return nil }
+        CVPixelBufferLockBaseAddress(pb, [])
+        defer { CVPixelBufferUnlockBaseAddress(pb, []) }
+        guard let base = CVPixelBufferGetBaseAddress(pb) else { return nil }
+        let bytesPerRow = CVPixelBufferGetBytesPerRow(pb)
+        let dst = base.assumingMemoryBound(to: UInt8.self)
+        return data.withUnsafeBytes { raw -> CVPixelBuffer? in
+            guard let src = raw.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return nil }
+            for y in 0..<size {
+                let srcRow = src + y * width * 3
+                let dstRow = dst + y * bytesPerRow
+                for x in 0..<size {
+                    dstRow[x * 4] = srcRow[x * 3 + 2]
+                    dstRow[x * 4 + 1] = srcRow[x * 3 + 1]
+                    dstRow[x * 4 + 2] = srcRow[x * 3]
+                    dstRow[x * 4 + 3] = 255
+                }
+            }
+            return pb
+        }
+    }
+
+    static func pixelBuffer(fromRGB565 data: Data, width: Int, height: Int, size: Int) -> CVPixelBuffer? {
+        guard width == size, height == size, data.count >= width * height * 2,
+              let pb = makePixelBuffer(width: size, height: size)
+        else { return nil }
+        CVPixelBufferLockBaseAddress(pb, [])
+        defer { CVPixelBufferUnlockBaseAddress(pb, []) }
+        guard let base = CVPixelBufferGetBaseAddress(pb) else { return nil }
+        let bytesPerRow = CVPixelBufferGetBytesPerRow(pb)
+        let dst = base.assumingMemoryBound(to: UInt8.self)
+        return data.withUnsafeBytes { raw -> CVPixelBuffer? in
+            guard let src = raw.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return nil }
+            for y in 0..<size {
+                let srcRow = src + y * width * 2
+                let dstRow = dst + y * bytesPerRow
+                for x in 0..<size {
+                    let value = UInt16(srcRow[x * 2]) | (UInt16(srcRow[x * 2 + 1]) << 8)
+                    let r = UInt8((value >> 11) & 0x1F)
+                    let g = UInt8((value >> 5) & 0x3F)
+                    let b = UInt8(value & 0x1F)
+                    dstRow[x * 4] = (b << 3) | (b >> 2)
+                    dstRow[x * 4 + 1] = (g << 2) | (g >> 4)
+                    dstRow[x * 4 + 2] = (r << 3) | (r >> 2)
+                    dstRow[x * 4 + 3] = 255
+                }
+            }
+            return pb
+        }
     }
 
     static func pixelBuffer(from cg: CGImage, size: Int) -> CVPixelBuffer? {

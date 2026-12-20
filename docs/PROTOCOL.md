@@ -32,9 +32,9 @@ UDP 模式：**一个数据报 = 一条消息体**，没有长度前缀（服务
 | 8 | 8 | u64 LE | ts_ms | 客户端发送时刻（毫秒）。服务端**原样回填**，客户端用 `now - ts_ms` 算 RTT，两端无需对时 |
 | 16 | 2 | u16 LE | w | 固定 320 |
 | 18 | 2 | u16 LE | h | 固定 320 |
-| 20 | 1 | u8 | fmt | 1=JPEG, 2=RGB888, 3=Echo（payload 可为空或 1KB 测试包，服务端不校验内容） |
+| 20 | 1 | u8 | fmt | 1=JPEG, 2=RGB888, 3=Echo（payload 可为空或 1KB 测试包，服务端不校验内容）, 4=RGB565 小端 |
 | 21 | 4 | u32 LE | len | payload 字节数，必须等于实际剩余长度 |
-| 25 | len | bytes | payload | JPEG 码流 或 RGB888 原始像素（w*h*3） |
+| 25 | len | bytes | payload | JPEG 码流、RGB888（w*h*3）或 RGB565（w*h*2）原始像素 |
 
 ## 4. 响应消息体（22 字节头 + count*24）
 

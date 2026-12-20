@@ -13,10 +13,11 @@ Payload/
 *.apk
 .gradle/
 .kotlin/
+.cxx/
 .venv*/
 local.properties
 
-# ios_infer 生成物（由 project.yml / Podfile 重新生成，不入库）
+# ios_infer 生成物（由 project.yml / NuGet xcframework 重新生成，不入库）
 ios_infer/build/
 ios_infer/Payload/
 ios_infer/*.ipa

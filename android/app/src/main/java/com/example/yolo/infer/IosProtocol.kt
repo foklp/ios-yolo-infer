@@ -32,6 +32,8 @@ object IosProtocol {
     const val FMT_RGB888 = 2
     /** Echo：服务端只回填 seq/ts，不推理 */
     const val FMT_ECHO = 3
+    /** 320x320 RGB565，小端，每像素 2 字节 */
+    const val FMT_RGB565 = 4
 
     /** Echo 测试包大小：1KB */
     const val ECHO_PAYLOAD_SIZE = 1024
@@ -53,6 +55,26 @@ object IosProtocol {
         val detections: List<Detection>
     )
 
+    /** 只生成 25 字节请求头，payload 可由 socket 直接写，避免整包复制。 */
+    fun encodeRequestHeader(
+        seq: Int,
+        tsMs: Long,
+        width: Int,
+        height: Int,
+        fmt: Int,
+        payloadLength: Int
+    ): ByteArray {
+        return ByteBuffer.allocate(REQ_HEADER_SIZE).order(ByteOrder.LITTLE_ENDIAN)
+            .put(REQ_MAGIC.toByteArray(Charsets.US_ASCII))
+            .putInt(seq)
+            .putLong(tsMs)
+            .putShort(width.toShort())
+            .putShort(height.toShort())
+            .put(fmt.toByte())
+            .putInt(payloadLength)
+            .array()
+    }
+
     /** 组一条请求消息体（不含 4 字节长度前缀）。 */
     fun encodeRequest(
         seq: Int,
@@ -62,16 +84,8 @@ object IosProtocol {
         fmt: Int,
         payload: ByteArray
     ): ByteArray {
-        val body = ByteBuffer.allocate(REQ_HEADER_SIZE + payload.size).order(ByteOrder.LITTLE_ENDIAN)
-        body.put(REQ_MAGIC.toByteArray(Charsets.US_ASCII))
-        body.putInt(seq)
-        body.putLong(tsMs)
-        body.putShort(width.toShort())
-        body.putShort(height.toShort())
-        body.put(fmt.toByte())
-        body.putInt(payload.size)
-        body.put(payload)
-        return body.array()
+        val header = encodeRequestHeader(seq, tsMs, width, height, fmt, payload.size)
+        return ByteBuffer.allocate(header.size + payload.size).put(header).put(payload).array()
     }
 
     /**
@@ -132,6 +146,24 @@ data class Roi(val left: Int, val top: Int, val width: Int, val height: Int) {
         floatArrayOf(mapX(x1), mapY(y1), mapX(x2), mapY(y2))
 
     companion object {
+        /**
+         * 准星周围固定 320x320 ROI，靠近边缘时整体平移，不缩放、不越界。
+         * 返回的 ROI 坐标就是屏幕像素坐标，回包加回 left/top 即可画框。
+         */
+        fun aroundCrosshair(
+            imageWidth: Int,
+            imageHeight: Int,
+            crosshairX: Float = imageWidth / 2f,
+            crosshairY: Float = imageHeight / 2f
+        ): Roi {
+            require(imageWidth >= IosProtocol.INPUT_SIZE && imageHeight >= IosProtocol.INPUT_SIZE)
+            val left = (crosshairX.toInt() - IosProtocol.INPUT_SIZE / 2)
+                .coerceIn(0, imageWidth - IosProtocol.INPUT_SIZE)
+            val top = (crosshairY.toInt() - IosProtocol.INPUT_SIZE / 2)
+                .coerceIn(0, imageHeight - IosProtocol.INPUT_SIZE)
+            return Roi(left, top, IosProtocol.INPUT_SIZE, IosProtocol.INPUT_SIZE)
+        }
+
         /** 以短边为边长，取源图正中心的正方形 ROI（后续缩放到 320x320 发送）。 */
         fun centerSquare(imageWidth: Int, imageHeight: Int): Roi {
             require(imageWidth > 0 && imageHeight > 0)

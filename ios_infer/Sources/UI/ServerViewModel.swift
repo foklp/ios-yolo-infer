@@ -44,9 +44,19 @@ final class ServerViewModel: ObservableObject {
     func start() {
         guard !wantedRunning else { return }
         wantedRunning = true
+        localIPs = LocalIP.addresses()
+
+        // 停止/恢复监听不销毁 InferCore：ORT Session 与 Core ML EP 只初始化一次。
+        if core != nil {
+            isBusy = false
+            statusText = "复用常驻推理引擎"
+            append("复用常驻引擎，不重新编译模型")
+            launchServers()
+            return
+        }
+
         isBusy = true
         statusText = "加载模型…"
-        localIPs = LocalIP.addresses()
         append("开始加载推理引擎…")
 
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
