@@ -41,8 +41,8 @@ final class ORTEngine: InferenceEngine {
             let shape = result.shapes[index].map { $0.intValue }
             let floats = tensor.withUnsafeBytes { raw -> [Float] in
                 let count = raw.count / MemoryLayout<Float>.size
-                let pointer = raw.bindMemory(to: Float.self)
-                return Array(UnsafeBufferPointer(start: pointer, count: count))
+                let buffer = raw.bindMemory(to: Float.self)
+                return Array(buffer.prefix(count))
             }
             tensors.append((floats, shape))
         }
