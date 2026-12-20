@@ -1,13 +1,18 @@
 # XcodeGen 工程描述（ONNX Runtime 构建）
-# 用法：
-#   pod install                        # 需要同目录 Podfile
-#   xcodegen generate --spec project-ort.yml
-#   xcodebuild -workspace YoloInfer.xcworkspace -scheme YoloInfer ...
 #
-# 与 project.yml 的差别只有三处：
-#   1. 额外编译 SourcesORT/（ORTCore.mm）
+# 不再依赖 CocoaPods：官方 NuGet 包 Microsoft.ML.OnnxRuntime 里自带
+#   runtimes/ios/native/onnxruntime.xcframework.zip（含 ios-arm64 + 头文件）
+# CI 的 build-ort job 会下载并解压到 ios_infer/Vendor/onnxruntime/：
+#   Vendor/onnxruntime/onnxruntime.xcframework
+#   Vendor/onnxruntime/include/*.h
+# 然后：
+#   xcodegen generate --spec project-ort.yml
+#   xcodebuild -project YoloInfer.xcodeproj -scheme YoloInfer ...
+#
+# 与 project.yml 的差别：
+#   1. 额外编译 SourcesORT/（ORTEngineCore.mm）
 #   2. 定义 ORT_AVAILABLE 让 ORTEngine.swift 生效
-#   3. 指定 Objective-C Bridging Header
+#   3. 链接 onnxruntime.xcframework + 指定 Objective-C Bridging Header
 name: YoloInfer
 
 options:
@@ -32,10 +37,19 @@ targets:
     sources:
       - path: Sources
       - path: SourcesORT
-      - path: Models
-        buildPhase: resources
-        excludes:
-          - "*.md"
+      # 模型不进 xcodegen 资源：由 CI 在 xcodebuild 之后显式复制 .onnx 进 .app
+    dependencies:
+      - framework: Vendor/onnxruntime/onnxruntime.xcframework
+        embed: false
+        link: true
+        codeSign: false
+      - sdk: CoreFoundation.framework
+      - sdk: CoreML.framework
+      - sdk: Foundation.framework
+      - sdk: Network.framework
+      - sdk: Security.framework
+      - sdk: SystemConfiguration.framework
+      - sdk: UIKit.framework
     info:
       path: Generated/Info.plist
       properties:
@@ -71,7 +85,8 @@ targets:
         DEVELOPMENT_TEAM: ""
         SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) ORT_AVAILABLE"
         SWIFT_OBJC_BRIDGING_HEADER: SourcesORT/Bridge.h
-        OTHER_LDFLAGS: "$(inherited) -lc++"
+        HEADER_SEARCH_PATHS: "$(inherited) $(SRCROOT)/Vendor/onnxruntime/include"
+        OTHER_LDFLAGS: "$(inherited) -lc++ -ObjC"
 
 schemes:
   YoloInfer:

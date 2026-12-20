@@ -1,8 +1,8 @@
 //
 // ORTEngineCore.mm
 // 用 ONNX Runtime C API 直接跑原版 320x320 fp32 ONNX。
-// 运行时通过 dlsym 尝试挂 Core ML EP（避免依赖 coreml_provider_factory.h 的头文件路径），
-// 挂不上就退回 CPU（onnxruntime-c iOS 预编译包自带 XNNPACK/CPU）。
+// 优先启用 Core ML EP（头文件来自 NuGet xcframework 的 Headers/，不可用时退回 dlsym 探测），
+// Core ML EP 建图失败或不可用时自动退回 CPU。
 //
 
 #import "ORTEngineCore.h"
@@ -19,7 +19,7 @@
     OrtSessionOptions *_options;
     OrtSession *_session;
     OrtMemoryInfo *_memoryInfo;
-    const OrtAllocator *_allocator;
+    OrtAllocator *_allocator;
     NSArray<NSString *> *_inputNames;
     NSArray<NSString *> *_outputNames;
     BOOL _usingCoreML;
@@ -57,28 +57,17 @@
     return [self setError:error message:message];
 }
 
-- (nullable instancetype)initWithModelPath:(NSString *)modelPath
-                                  useCoreML:(BOOL)useCoreML
-                                     error:(NSError **)error {
-    self = [super init];
-    if (!self) { return nil; }
-
-    _api = OrtGetApiBase()->GetApi(ORT_API_VERSION);
-    if (!_api) {
-        [self setError:error message:@"ONNX Runtime API 版本不匹配，请对齐 onnxruntime-c pod 版本"];
-        return nil;
-    }
-
-    OrtStatus *status = _api->CreateEnv(ORT_LOGGING_LEVEL_WARNING, "yolo-ios", &_env);
-    if (![self checkStatus:status error:error]) { return nil; }
-
-    status = _api->CreateSessionOptions(&_options);
-    if (![self checkStatus:status error:error]) { return nil; }
+- (BOOL)createSessionForModelPath:(NSString *)modelPath
+                          tryCoreML:(BOOL)tryCoreML
+                              error:(NSError **)error {
+    OrtStatus *status = _api->CreateSessionOptions(&_options);
+    if (![self checkStatus:status error:error]) { return NO; }
 
     _api->SetIntraOpNumThreads(_options, 2);
     _api->SetSessionGraphOptimizationLevel(_options, ORT_ENABLE_ALL);
+    _usingCoreML = NO;
 
-    if (useCoreML) {
+    if (tryCoreML) {
 #ifdef ORT_HAS_COREML_HEADER
         OrtStatus *epStatus = OrtSessionOptionsAppendExecutionProvider_CoreML(_options, 0);
         if (epStatus) {
@@ -111,9 +100,48 @@
     }
 
     status = _api->CreateSession(_env, modelPath.fileSystemRepresentation, _options, &_session);
+    if (status) {
+        const char *raw = _api->GetErrorMessage(status);
+        NSString *message = raw ? [NSString stringWithUTF8String:raw] : @"ONNX Runtime CreateSession 失败";
+        _api->ReleaseStatus(status);
+        NSLog(@"[ORT] CreateSession 失败 (tryCoreML=%d): %@", tryCoreML, message);
+        if (_session) { _api->ReleaseSession(_session); _session = NULL; }
+        if (_options) { _api->ReleaseSessionOptions(_options); _options = NULL; }
+        _usingCoreML = NO;
+        if (tryCoreML) {
+            // Core ML EP 分区/构图失败时退回纯 CPU 再试一次
+            return [self createSessionForModelPath:modelPath tryCoreML:NO error:error];
+        }
+        [self setError:error message:message];
+        return NO;
+    }
+    return YES;
+}
+
+- (nullable instancetype)initWithModelPath:(NSString *)modelPath
+                                  useCoreML:(BOOL)useCoreML
+                                     error:(NSError **)error {
+    self = [super init];
+    if (!self) { return nil; }
+
+    _api = OrtGetApiBase()->GetApi(ORT_API_VERSION);
+    if (!_api) {
+        [self setError:error message:@"ONNX Runtime API 版本不匹配，请检查 NuGet 版本与头文件是否一致"];
+        return nil;
+    }
+
+    OrtStatus *status = _api->CreateEnv(ORT_LOGGING_LEVEL_WARNING, "yolo-ios", &_env);
     if (![self checkStatus:status error:error]) { return nil; }
 
-    _allocator = _api->GetAllocatorWithDefaultOptions();
+    if (![self createSessionForModelPath:modelPath tryCoreML:useCoreML error:error]) {
+        return nil;
+    }
+
+    // 1.31+：GetAllocatorWithDefaultOptions 改为 out 参数并返回 OrtStatus*
+    OrtAllocator *allocator = NULL;
+    status = _api->GetAllocatorWithDefaultOptions(&allocator);
+    if (![self checkStatus:status error:error]) { return nil; }
+    _allocator = allocator;
 
     size_t inputCount = 0;
     status = _api->SessionGetInputCount(_session, &inputCount);

@@ -13,7 +13,7 @@
 #elif __has_include(<onnxruntime_c/onnxruntime_c_api.h>)
 #include <onnxruntime_c/onnxruntime_c_api.h>
 #else
-#error "找不到 onnxruntime_c_api.h：请确认 Podfile 中的 onnxruntime-c 已 pod install"
+#error "找不到 onnxruntime_c_api.h：请确认已把 ONNX Runtime xcframework 头文件加入 HEADER_SEARCH_PATHS（见 project-ort.yml / ios-build.yml）"
 #endif
 
 // Core ML EP 的头文件同样存在多种路径；有就用编译期链接，没有就运行时 dlsym 探测

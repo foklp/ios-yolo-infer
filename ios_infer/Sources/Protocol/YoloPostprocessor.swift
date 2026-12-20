@@ -1,12 +1,16 @@
 import Foundation
 
-/// YOLOv5 风格 320x320 输出解码，与 Android 端保持同一套参数。
+/// YOLO 320x320 输出解码，与 Android 端保持同一套参数（conf 0.25 / NMS 0.45）。
 ///
-/// anchors 数量：40*40 + 20*20 + 10*10 = 2100（stride 8/16/32）
-/// 每行通道数：
-///   - 14 = cx,cy,w,h + obj + 9 类          （带 objectness）
-///   - 13 = cx,cy,w,h + 9 类                （无 objectness，class score 即置信度）
-/// 输出张量布局支持三种：1x2100xC、2100xC、Cx2100。
+/// 支持两种导出形态：
+/// 1. 经典 anchor 输出：2100 anchors（40*40 + 20*20 + 10*10，stride 8/16/32）
+///    - 14 通道 = cx,cy,w,h + obj + 9 类（带 objectness）
+///    - 13 通道 = cx,cy,w,h + 9 类（无 objectness，class score 即置信度）
+///    布局兼容 1x2100xC、2100xC、Cx2100。
+/// 2. End-to-end 输出（如 YOLOv10/YOLO26 导出）：`[1, N, 6]`，每行
+///    `x1, y1, x2, y2, score, class_id`，坐标已是 320 像素空间（若为 0..1 会自动还原）。
+///
+/// 两者最终都走同一套置信度过滤 + 类别内 NMS(0.45)。
 struct YoloPostprocessor {
     let inputSize: Int
     let numClasses: Int
@@ -15,6 +19,7 @@ struct YoloPostprocessor {
     let maxDetections: Int
 
     static let anchorCount = 2100
+    static let endToEndChannels = 6
 
     init(
         inputSize: Int = Proto.inputSize,
@@ -32,7 +37,7 @@ struct YoloPostprocessor {
 
     /// - Parameters:
     ///   - values: 输出张量，行主序展平
-    ///   - shape: 张量维度，如 [1, 2100, 14]
+    ///   - shape: 张量维度，如 [1, 2100, 14] 或 [1, 300, 6]
     func decode(values: [Float], shape: [Int]) -> [Detection] {
         Self.nms(candidates(values: values, shape: shape), iouThreshold: iouThreshold, maxDetections: maxDetections)
     }
@@ -47,6 +52,11 @@ struct YoloPostprocessor {
     }
 
     func candidates(values: [Float], shape: [Int]) -> [Detection] {
+        // End-to-end: [1, N, 6] -> x1,y1,x2,y2,score,class_id
+        if let rows = Self.resolveEndToEnd(shape: shape) {
+            return endToEndCandidates(values: values, rows: rows)
+        }
+
         guard let layout = Self.resolveLayout(shape: shape) else { return [] }
         guard values.count >= layout.anchorCount * layout.channels else { return [] }
 
@@ -102,6 +112,53 @@ struct YoloPostprocessor {
         }
 
         return found
+    }
+
+    // MARK: - End-to-end [N, 6]
+
+    private func endToEndCandidates(values: [Float], rows: Int) -> [Detection] {
+        let stride = Self.endToEndChannels
+        let count = min(rows, values.count / stride)
+        var found: [Detection] = []
+        found.reserveCapacity(min(count, 64))
+
+        for i in 0..<count {
+            let b = i * stride
+            let score = values[b + 4]
+            guard score.isFinite, score >= confThreshold else { continue }
+
+            let rawClass = values[b + 5]
+            guard rawClass.isFinite else { continue }
+            let classId = Int(rawClass.rounded())
+            guard classId >= 0, classId < numClasses else { continue }
+
+            let ax = values[b], ay = values[b + 1]
+            let bx = values[b + 2], by = values[b + 3]
+            guard ax.isFinite, ay.isFinite, bx.isFinite, by.isFinite else { continue }
+
+            let det = Detection(
+                x1: min(ax, bx),
+                y1: min(ay, by),
+                x2: max(ax, bx),
+                y2: max(ay, by),
+                score: score,
+                classId: classId
+            )
+            found.append(Self.clamped(det, size: Float(inputSize)))
+        }
+        return found
+    }
+
+    /// 识别 `[1, N, 6]` / `[N, 6]` 等 end-to-end 布局，返回 N（行主序，每行 6 个值）。
+    static func resolveEndToEnd(shape: [Int]) -> Int? {
+        let d = shape.filter { $0 > 0 }
+        guard d.count >= 2 else { return nil }
+        let last = d[d.count - 1]
+        let prev = d[d.count - 2]
+        if last == endToEndChannels, prev > 0, prev <= 10000 {
+            return prev
+        }
+        return nil
     }
 
     // MARK: - 布局推断

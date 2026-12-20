@@ -22,10 +22,8 @@ targets:
     platform: iOS
     sources:
       - path: Sources
-      - path: Models
-        buildPhase: resources
-        excludes:
-          - "*.md"
+      # 模型不进 xcodegen 资源：由 CI 在 xcodebuild 之后显式复制 Yolo320.mlmodelc 进 .app
+      # （见 .github/workflows/ios-build.yml 与 docs/MODEL_AND_SIGNING.md）
     info:
       path: Generated/Info.plist
       properties:

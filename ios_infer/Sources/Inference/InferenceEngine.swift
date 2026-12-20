@@ -68,7 +68,7 @@ enum InferenceSetup {
                 notes.append("ORT 加载失败: \(error.localizedDescription)")
             }
         } else {
-            notes.append("包内无 .onnx")
+            notes.append("包内/沙盒无 .onnx")
         }
         #endif
 
@@ -78,14 +78,22 @@ enum InferenceSetup {
             }
             notes.append("Core ML 加载失败: \(url.lastPathComponent)")
         } else {
-            notes.append("包内无 .mlmodelc")
+            notes.append("包内/沙盒无 .mlmodelc")
         }
 
         notes.append("仅 Echo 可用，请按 docs/MODEL_AND_SIGNING.md 放入模型")
         return Result(engine: nil, name: "未加载模型", detail: notes.joined(separator: " · "))
     }
 
+    /// 按优先级查模型：Bundle（App.app/ 根目录）→ 沙盒 Documents（可通过 ifuse/文件 App 放进去，重启生效）。
     static func bundledModel(extensions: [String]) -> URL? {
+        if let url = modelInBundle(extensions: extensions) {
+            return url
+        }
+        return modelInDocuments(extensions: extensions)
+    }
+
+    private static func modelInBundle(extensions: [String]) -> URL? {
         for ext in extensions {
             if let urls = Bundle.main.urls(forResourcesWithExtension: ext, subdirectory: nil),
                let url = urls.first {
@@ -94,6 +102,25 @@ enum InferenceSetup {
             if let urls = Bundle.main.urls(forResourcesWithExtension: ext, subdirectory: "Models"),
                let url = urls.first {
                 return url
+            }
+        }
+        return nil
+    }
+
+    private static func modelInDocuments(extensions: [String]) -> URL? {
+        guard let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else {
+            return nil
+        }
+        guard let items = try? FileManager.default.contentsOfDirectory(
+            at: docs,
+            includingPropertiesForKeys: nil
+        ) else {
+            return nil
+        }
+        let sorted = items.sorted { $0.lastPathComponent < $1.lastPathComponent }
+        for ext in extensions {
+            if let match = sorted.first(where: { $0.pathExtension == ext }) {
+                return match
             }
         }
         return nil

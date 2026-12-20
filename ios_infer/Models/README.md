@@ -1,39 +1,37 @@
 # 模型放置目录
 
-App 启动时会在 Bundle 里自动扫描模型，**不需要改代码**：
+App 启动时自动查找，**不需要改代码**：先找 App Bundle 根目录，再找沙盒 `Documents/`。
+硬性约束：输入固定 **1x3x320x320**、fp32、**不量化、不降分辨率、不改结构**。
 
-- ONNX Runtime 构建（`project-ort.yml`）：找 `*.onnx`
-- Core ML 构建（`project.yml`）：找 `*.mlmodelc`
+## 真实模型（Release `model-v1`）
 
-## 1. 原版 ONNX（推荐，ORT 构建）
+- 资产名：`_._1113_320x320.onnx`（GitHub 上传时中文名被替换，原名 `烨_八宝粥_1113_320x320.onnx`）
+- 大小 / sha256：81,620,280 字节（≈77.8 MiB）/
+  `bf78e2ede0db26afd3170e22ec64e0b29e35585f93a9e21bfe5fd8bfc028af51`
+- 输入：`images` `1x3x320x320` fp32
+- 输出：`output0` `[1,300,6]`（`x1,y1,x2,y2,score,class_id`，320 像素空间）
+  - YOLO26m，`task=detect`、`imgsz=320`、`end2end=True`，9 类
+  - 模型内部已完成 2100 anchors（40²+20²+10²）+ 9 类 + 端到端筛选
+  - `YoloPostprocessor` 同时兼容 `[1,N,6]` 与经典 `1x2100x13/14`，统一 conf 0.25 / NMS 0.45
 
-把原始文件原样放进来，**不要改名后重新导出、不要量化**：
-
-```
-ios_infer/Models/烨_八宝粥_1113_320x320.onnx     # 81.6MB, fp32, 320x320, 2100 anchors, 9 类
-```
-
-两种入库方式（81.6MB 超过 GitHub 单文件建议值，别直接 `git add`）：
-
-```bash
-# A. Git LFS
-git lfs track "ios_infer/Models/*.onnx"
-git add .gitattributes
-git add -f "ios_infer/Models/烨_八宝粥_1113_320x320.onnx"
-
-# B. 不入库，交给 CI 下载（推荐，仓库更轻）
-#    GitHub 仓库 Settings -> Secrets and variables -> Actions -> New secret
-#    名称 MODEL_URL，值 = 可直接 curl 的直链
-```
-
-## 2. Core ML（备选，无需任何 pod）
+## 自动下载（CI 使用）
 
 ```bash
-pip install onnx coremltools
-python3 tools/convert_onnx_to_coreml.py \
-  --onnx "ios_infer/Models/烨_八宝粥_1113_320x320.onnx" \
+GITHUB_TOKEN=<token> bash .github/scripts/fetch_model.sh ios_infer/Models
+# 优先级：已有 .onnx -> MODEL_URL -> GitHub Release model-v1 资产
+# 下载后文件：ios_infer/Models/_._1113_320x320.onnx（被 .gitignore 忽略，不入库）
+```
+
+## Core ML 转换状态（已实测）
+
+```bash
+python3.12 -m venv .venv-model
+.venv-model/bin/pip install -U "onnxsim>=0.8.1" "coremltools>=8,<10" onnx numpy
+.venv-model/bin/python tools/convert_onnx_to_coreml.py \
+  --onnx "ios_infer/Models/_._1113_320x320.onnx" \
   --out  "ios_infer/Models/Yolo320.mlpackage"
 ```
 
-`tools/convert_onnx_to_coreml.py` 固定 `--input-shape 1,3,320,320`、不量化、不裁剪类别数。
-Xcode 构建时会自动把 `.mlpackage` 编译成 `.mlmodelc` 打进 App。
+真实模型在此步骤失败：`ONNX op 'GatherElements' is not supported in Core ML`。
+按约束不改模型结构/不量化，因此使用 **ONNX Runtime 版本 IPA**（`YoloInfer-ORT-unsigned`），
+原版 `.onnx` 直接打进 `Payload/YoloInfer.app/`。详见 `docs/MODEL_AND_SIGNING.md`。

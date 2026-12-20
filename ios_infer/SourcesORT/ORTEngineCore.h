@@ -1,6 +1,6 @@
 //
 // ORTEngineCore.h
-// 只在启用 ONNX Runtime 的构建里编入（project-ort.yml + Podfile）。
+// 只在启用 ONNX Runtime 的构建里编入（project-ort.yml + NuGet xcframework）。
 // 纯 Foundation 接口，Swift 侧通过 Bridging Header 使用。
 //
 

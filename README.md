@@ -17,15 +17,12 @@ iPhone 跑**原版 320 ONNX**（不量化/不降分辨率）后回检测框。
 ## 快速开始
 
 ```bash
-# 1. 放模型（二选一）
-#    A. 原版 ONNX（ORT 构建用）
+# 1. 放模型：CI 会自动转 Core ML 并注入 IPA（无需手工转换）
 cp "烨_八宝粥_1113_320x320.onnx" ios_infer/Models/
-#    B. 转 Core ML（无 pod，最稳）
-pip install coremltools onnx numpy
-python3 tools/convert_onnx_to_coreml.py \
-  --onnx ios_infer/Models/烨_八宝粥_1113_320x320.onnx \
-  --out  ios_infer/Models/Yolo320.mlpackage
+#    或入库 Secret MODEL_URL 指向模型直链；本地手工转换见 docs/MODEL_AND_SIGNING.md
+#    （coremltools 7+ 无 ONNX 前端，脚本改用 onnxsim>=0.8.1 + coremltools 后端）
 
+# 注意：*.onnx 被 .gitignore 忽略，需 git lfs / git add -f，或改用 Secret MODEL_URL
 git add -A && git commit -m "add ios infer server" && git push
 ```
 
@@ -46,22 +43,28 @@ python3 tools/verify_protocol.py --host 172.20.10.2 --mode infer --image frame.j
 ```
 ios_infer/
 ├── project.yml              # xcodegen：Core ML / Echo 构建（无三方依赖）
-├── project-ort.yml          # xcodegen：ONNX Runtime 构建
-├── Podfile                  # 仅 ORT 构建需要（onnxruntime-c）
-├── Models/README.md         # 模型放置路径
+├── project-ort.yml          # xcodegen：ONNX Runtime 构建（NuGet xcframework）
+├── Models/README.md         # 模型放置路径与真实模型信息
 ├── Sources/
 │   ├── App.swift            # 前台常亮 + 前后台生命周期
-│   ├── Protocol/            # 二进制协议 + 2100 anchors 后处理
+│   ├── Protocol/            # 二进制协议 + 后处理（2100 anchors 与 [1,N,6] end2end）
 │   ├── Transport/           # TCP 9000（长度前缀）+ UDP 9000（echo）
 │   ├── Inference/           # InferenceEngine 抽象 / Core ML / ORT 包装
 │   ├── Support/             # JPEG→320 pixelBuffer、本机 IP
 │   └── UI/                  # 面板：状态/收包数/infer_ms/回包 ms/对端 IP
-└── SourcesORT/              # ORTEngineCore.mm（C API，运行时探测 Core ML EP）
+└── SourcesORT/              # ORTEngineCore.mm（C API，Core ML EP 失败自动回退 CPU）
 
-.github/workflows/ios-build.yml   # unsigned IPA + 自签说明
-tools/convert_onnx_to_coreml.py   # 原样 320 转换，不量化
+.github/workflows/ios-build.yml   # Release 模型下载 → 转换 / ORT IPA + 自签说明
+.github/scripts/fetch_model.sh    # 从 Release model-v1 下载原版 ONNX
+tools/convert_onnx_to_coreml.py   # 原样 320 转换，不量化（onnxsim + coremltools）
 tools/verify_protocol.py          # 协议参考实现 + echo/infer 压测 + mock 服务端
-android/IosInferClient.kt         # 安卓端 USE_IOS_INFER 客户端
+android/                          # 最小 Android App（USE_IOS_INFER 默认关）
+├── app/src/main/java/com/example/yolo/infer/
+│   ├── IosProtocol.kt            # 纯 Kotlin 协议编解码 + Roi 映射（可单测）
+│   ├── IosInferClient.kt         # TCP 9000：Echo 1KB / 推理 JPEG80 + RTT
+│   ├── PreviewOverlayView.kt     # 320 坐标 -> 源图 -> 屏幕画框
+│   └── MainActivity.kt           # 面板：开关/IP/端口/连接状态/RTT/infer_ms/收包数
+└── app/src/test/                 # 8 条 JVM 单测（协议字节 + 本地 socket Echo）
 docs/PROTOCOL.md                  # 逐字节协议表
 docs/MODEL_AND_SIGNING.md         # 模型路径 + 签名安装
 docs/ANDROID_INTEGRATION.md       # 安卓接入与一致性核对
@@ -71,12 +74,12 @@ docs/ANDROID_INTEGRATION.md       # 安卓接入与一致性核对
 
 | 要求 | 落点 |
 |------|------|
-| 原版 320 ONNX、不量化不改结构 | 模型原文件直接进 Bundle；Core ML 脚本 `compute_precision=FLOAT32` + 输入断言 320 |
+| 原版 320 ONNX、不量化不改结构 | 模型原文件直接进 Bundle（ORT 版）；Core ML 脚本 `compute_precision=FLOAT32` + 输入断言 320 |
 | 前台亮屏运行 | `isIdleTimerDisabled = true`，进入后台主动释放端口并提示 |
 | UDP 9000 或 TCP 9000 + 长度前缀 | 默认 TCP（4 字节大端长度前缀），UDP 保留作 echo |
 | 协议字段 | `Sources/Protocol/Proto.swift`，25B 请求头 / 22B 响应头 |
-| 推理优先级 A→B | 先试 ONNX Runtime（含 Core ML EP 探测），失败/不支持走 Core ML |
-| 后处理 | 2100 anchors、9 类、conf 0.25、NMS 0.45、类别内抑制 |
+| 推理优先级 A→B | 先试 ONNX Runtime（含 Core ML EP 探测，失败回退 CPU），Core ML 作备选 |
+| 后处理 | 9 类、conf 0.25、NMS 0.45、类别内抑制；兼容本模型 `[1,300,6]` end2end 与 2100 anchors |
 | 面板指标 | 监听状态 / 收包数 / infer_ms / 回包 ms / 对端 IP / 本机 IP |
 | 安卓开关 | `IosInferConfig.USE_IOS_INFER`，320 ROI + JPEG80 + 坐标回映射 + RTT |
 | 无 Mac 出 unsigned IPA | `ios-build.yml`，`CODE_SIGNING_ALLOWED=NO` + `Payload` 打包 |
@@ -86,17 +89,27 @@ docs/ANDROID_INTEGRATION.md       # 安卓接入与一致性核对
 
 本机（Linux 容器）能验证的部分已经跑过：
 
-- ✅ 协议编解码 + 后处理：用 `swiftc` 编译 `Sources/Protocol/*.swift` 跑了 24 条断言
-  （magic/长度/小端/截断/坏帧/三种输出布局/NMS/归一化还原）全绿
+- ✅ 协议编解码 + 后处理：`swiftc` 编译 `Sources/Protocol/*.swift`；新增 end2end `[1,300,6]` 与
+  2100 anchors 双布局测试通过（`POSTPROCESSOR OK: e2e=2 norm=1 anchors=1`）
 - ✅ `tools/verify_protocol.py --selftest` 通过；mock 服务端与客户端实际跑通 TCP 长度前缀帧
-- ⚠️ **iOS 工程、Xcode 编译、真机推理未在本机验证**（容器里没有 macOS/Xcode/真机）。
-  CI 的 `macos-latest` 是唯一编译验证路径；首次跑请直接看 Actions 日志
+- ✅ Android 端：`gradle :app:assembleDebug :app:testDebugUnitTest` 通过，8 条 JVM 单测全绿
+  （请求字节格式 / 响应解析 / 坏帧拒绝 / Echo payload 1KB / Roi 映射 / 本地 socket Echo 往返）
+- ✅ 真实模型已从 Release `model-v1` 下载核对（`_._1113_320x320.onnx`，81,620,280 字节，
+  sha256 `bf78e2…af51`）：输入 `1x3x320x320`，输出 `[1,300,6]`（YOLO26m end2end，9 类）；
+  ONNX Runtime CPU 前向成功
+- ❌ 真实模型 Core ML 转换失败：`ONNX op 'GatherElements' is not supported in Core ML`
+  （模型结构不改，改走 ORT 版本 IPA）
+- ✅ ORT iOS 方案：改用 NuGet `Microsoft.ML.OnnxRuntime 1.31.0` 的 `onnxruntime.xcframework`
+  + 头文件静态链接（已下载解压核对，含 Core ML EP 符号），`GetAllocatorWithDefaultOptions`
+  等 1.31 API 差异已修
+- ⚠️ **Xcode 编译、真机推理未在本机验证**（容器里没有 macOS/Xcode/真机），由 Actions
+  `macos-latest` 验证
+- ⚠️ Android 端未在真机/模拟器上跑过 UI，Echo 需配合 iPhone 端实际联调
 
-## 需要你确认的两个假设
+## 当前结论（以真实模型为准）
 
-1. **安卓端后处理布局**：工作区里没有安卓源码，`YoloPostprocessor` 按 YOLOv5 导出惯例实现
-   （`1x2100x14` 带 objectness、`xywh` 像素坐标、类别内 NMS）。若安卓端是 13 通道或已归一化，
-   代码里已做自适应，但请按 `docs/ANDROID_INTEGRATION.md` 第 5 节核对一次
-2. **ORT pod 版本/头文件**：`onnxruntime-c` 的版本与头文件路径在不同发布里不一样。
-   `Podfile` 里默认 `1.20.0`（可用 `ORT_POD_VERSION` 覆盖），`ORTHeader.h` 做了三种路径兼容；
-   若仍失败，用 Core ML 版本即可，功能等价
+1. 真实 ONNX 是 **YOLO26 端到端导出**：输出 `[1,300,6]`（`x1,y1,x2,y2,score,class_id`），
+   不是 `1x2100x14`。`YoloPostprocessor` 已兼容两种输出，参数仍是 9 类 / conf 0.25 / NMS 0.45
+2. Core ML 转换被 `GatherElements` 阻断且不能改结构，因此**可用产物是 ORT 版 IPA**
+   （`YoloInfer-ORT-unsigned`，原版 ONNX 打进 bundle）
+3. ORT 不再走 CocoaPods（上游 CDN 404/证书问题），改用 NuGet 官方 xcframework 静态链接
