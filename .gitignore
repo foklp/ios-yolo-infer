@@ -1,0 +1,26 @@
+# 模型二进制（81.6MB，不入库）
+*.onnx
+*.bin
+*.param
+*.mlpackage
+*.mlmodelc
+
+# 构建产物
+build/
+DerivedData/
+Payload/
+*.ipa
+
+# ios_infer 生成物（由 project.yml / Podfile 重新生成，不入库）
+ios_infer/build/
+ios_infer/Payload/
+ios_infer/*.ipa
+ios_infer/*.xcodeproj/
+ios_infer/*.xcworkspace/
+ios_infer/Generated/
+ios_infer/Pods/
+ios_infer/Podfile.lock
+
+.DS_Store
+__pycache__/
+*.pyc

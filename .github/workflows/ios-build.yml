@@ -1,0 +1,209 @@
+name: iOS Build (unsigned IPA)
+
+# 无 Mac 方案：macos-latest 云端编译，输出未签名的 IPA artifact，
+# 用户本地用现有证书 / Sideloadly / AltStore / Feather 自签安装。
+on:
+  push:
+    paths:
+      - "ios_infer/**"
+      - "tools/**"
+      - ".github/workflows/ios-build.yml"
+  pull_request:
+    paths:
+      - "ios_infer/**"
+      - "tools/**"
+      - ".github/workflows/ios-build.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: ios-build-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  MODEL_URL: ${{ secrets.MODEL_URL }}
+  MODEL_NAME: "烨_八宝粥_1113_320x320.onnx"
+
+jobs:
+  # ---------------------------------------------------------------- 默认构建
+  build-coreml:
+    name: Core ML / Echo (guaranteed)
+    runs-on: macos-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          lfs: true
+
+      - name: Toolchain
+        run: |
+          xcodebuild -version
+          command -v xcodegen >/dev/null 2>&1 || brew install xcodegen
+          xcodegen --version
+
+      - name: Prepare model
+        run: |
+          mkdir -p ios_infer/Models
+          if [ -n "${MODEL_URL}" ]; then
+            curl -fL --retry 3 --retry-delay 2 -o "ios_infer/Models/${MODEL_NAME}" "${MODEL_URL}"
+            ls -lh ios_infer/Models
+          elif ls ios_infer/Models/*.onnx ios_infer/Models/*.mlpackage >/dev/null 2>&1; then
+            echo "使用仓库内已有模型"
+            ls -lh ios_infer/Models
+          else
+            echo "::warning::未找到模型文件，本次 IPA 只能跑 Echo 模式（连通性/RTT 验证）"
+          fi
+
+      - name: Generate Xcode project
+        working-directory: ios_infer
+        run: xcodegen generate --spec project.yml
+
+      - name: Build (unsigned)
+        working-directory: ios_infer
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -project YoloInfer.xcodeproj \
+            -scheme YoloInfer \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build
+
+      - name: Package unsigned IPA
+        working-directory: ios_infer
+        run: |
+          set -euo pipefail
+          APP="$(find build/Build/Products/Release-iphoneos -maxdepth 1 -name '*.app' -print -quit)"
+          if [ -z "${APP}" ]; then
+            echo "找不到 .app 产物"; exit 1
+          fi
+          echo "APP=${APP}"
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "${APP}/Info.plist" || true
+          lipo -info "${APP}/YoloInfer" || true
+
+          rm -rf Payload YoloInfer-CoreML-unsigned.ipa
+          mkdir -p Payload
+          cp -R "${APP}" Payload/
+          zip -qry YoloInfer-CoreML-unsigned.ipa Payload
+          ls -lh YoloInfer-CoreML-unsigned.ipa
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: YoloInfer-CoreML-unsigned
+          path: ios_infer/YoloInfer-CoreML-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 30
+
+  # ------------------------------------------------------- ONNX Runtime 构建
+  build-ort:
+    name: ONNX Runtime (best effort)
+    runs-on: macos-latest
+    # ORT 依赖 CocoaPods 上的 onnxruntime-c，版本/网络可能失败；
+    # 失败不影响上面的默认 IPA。
+    continue-on-error: true
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          lfs: true
+
+      - name: Toolchain
+        run: |
+          xcodebuild -version
+          command -v xcodegen >/dev/null 2>&1 || brew install xcodegen
+          command -v pod >/dev/null 2>&1 || sudo gem install cocoapods --no-document
+          pod --version
+
+      - name: Prepare model
+        run: |
+          mkdir -p ios_infer/Models
+          if [ -n "${MODEL_URL}" ]; then
+            curl -fL --retry 3 --retry-delay 2 -o "ios_infer/Models/${MODEL_NAME}" "${MODEL_URL}"
+          elif ls ios_infer/Models/*.onnx >/dev/null 2>&1; then
+            echo "使用仓库内已有 ONNX"
+          else
+            echo "::warning::没有 .onnx，ORT 版本将只能跑 Echo"
+          fi
+          ls -lh ios_infer/Models || true
+
+      - name: Generate project
+        working-directory: ios_infer
+        run: xcodegen generate --spec project-ort.yml
+
+      - name: Install ONNX Runtime pod
+        working-directory: ios_infer
+        run: |
+          pod install --repo-update
+
+      - name: Build (unsigned)
+        working-directory: ios_infer
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -workspace YoloInfer.xcworkspace \
+            -scheme YoloInfer \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build
+
+      - name: Package unsigned IPA
+        working-directory: ios_infer
+        run: |
+          set -euo pipefail
+          APP="$(find build/Build/Products/Release-iphoneos -maxdepth 1 -name '*.app' -print -quit)"
+          if [ -z "${APP}" ]; then echo "找不到 .app 产物"; exit 1; fi
+          echo "APP=${APP}"
+          ls -lh "${APP}" | head -20
+          rm -rf Payload YoloInfer-ORT-unsigned.ipa
+          mkdir -p Payload
+          cp -R "${APP}" Payload/
+          zip -qry YoloInfer-ORT-unsigned.ipa Payload
+          ls -lh YoloInfer-ORT-unsigned.ipa
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: YoloInfer-ORT-unsigned
+          path: ios_infer/YoloInfer-ORT-unsigned.ipa
+          if-no-files-found: warn
+          retention-days: 30
+
+  # ---------------------------------------------------------------- 说明汇总
+  summary:
+    name: Signing notes
+    needs: [build-coreml]
+    runs-on: ubuntu-latest
+    if: always()
+    steps:
+      - name: Write job summary
+        run: |
+          cat >> "$GITHUB_STEP_SUMMARY" <<'EOF'
+          ## 产物
+          - `YoloInfer-CoreML-unsigned`：无第三方依赖，Echo 一定可用；放了 `.mlpackage` 就走 Core ML 推理
+          - `YoloInfer-ORT-unsigned`：ONNX Runtime 版，直接吃原版 81.6MB ONNX（best effort，失败不影响上面）
+
+          ## 自签安装（iPhone 14 Pro / iOS 16+，免费 Apple ID 即可）
+          1. 下 artifact 里的 `.ipa`，以及自己的 `.p12` + `.mobileprovision`（或用 Apple ID 自动签名工具）
+          2. 任选其一：
+             - **Sideloadly**（Win/Mac）：拖入 IPA，填 Apple ID，Start，手机上到 设置-通用-VPN与设备管理 信任描述文件
+             - **AltStore / SideStore**：同上，7 天需重签
+             - **Feather / ESign**（个人证书）：导入 `.p12` + `.mobileprovision`，签名安装
+             - **TrollStore**（仅限支持的系统版本）：直接装，不掉签
+          3. 免费证书 Bundle ID 需唯一：若冲突，把 `PRODUCT_BUNDLE_IDENTIFIER` 改成 `com.yourname.yoloinfer` 再构建
+          4. 首次启动允许「本地网络」权限，否则收不到平板的包
+
+          ## 联调
+          - iPhone 开个人热点，网关 `172.20.10.1`，iPhone 本机通常 `172.20.10.2`
+          - 面板先切 **Echo** 验证 RTT，再切 **推理**
+          - 电脑临时验证：`python3 tools/verify_protocol.py --host 172.20.10.2 --port 9000 --mode echo`
+          EOF
