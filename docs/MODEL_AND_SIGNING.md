@@ -148,14 +148,11 @@ cd ..
 brew install libimobiledevice ifuse
 mkdir -p /tmp/iphone-docs
 
-# ORT 版 App（bundle id = com.yolo.inferserver.ort）
-ifuse --documents com.yolo.inferserver.ort /tmp/iphone-docs
+# 两个版本 bundle id 都是 com.yolo.inferserver
+ifuse --documents com.yolo.inferserver /tmp/iphone-docs
 cp "_._1113_320x320.onnx" /tmp/iphone-docs/
+# Core ML 版（若已转换）：cp -R Yolo320.mlmodelc /tmp/iphone-docs/
 umount /tmp/iphone-docs   # Linux 上是 fusermount -u；macOS 上是 umount
-
-# Core ML 版（若已转换，bundle id = com.yolo.inferserver）
-# ifuse --documents com.yolo.inferserver /tmp/iphone-docs
-# cp -R Yolo320.mlmodelc /tmp/iphone-docs/
 ```
 
 然后在 iPhone 上**杀进程重开 App**（模型只在启动时加载）。面板「引擎」一行会从
@@ -178,7 +175,7 @@ umount /tmp/iphone-docs   # Linux 上是 fusermount -u；macOS 上是 umount
 
 1. 准备 `.p12` + `.mobileprovision`
 2. **Feather / ESign / i4Tools** 导入证书 + 描述文件，选 IPA，签名安装
-3. `mobileprovision` 的 Bundle ID 必须匹配：默认 Core ML 版 `com.yolo.inferserver`，ORT 版 `com.yolo.inferserver.ort`；
+3. `mobileprovision` 的 Bundle ID 必须匹配：两个版本统一为 `com.yolo.inferserver`；
    冲突时改 `project.yml` / `project-ort.yml` 的 `PRODUCT_BUNDLE_IDENTIFIER` 重新构建
 
 ### 6.3 TrollStore（仅限受支持系统版本）

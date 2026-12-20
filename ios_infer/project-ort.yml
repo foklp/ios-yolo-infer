@@ -76,7 +76,7 @@ targets:
           - UIInterfaceOrientationLandscapeRight
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.yolo.inferserver.ort
+        PRODUCT_BUNDLE_IDENTIFIER: com.yolo.inferserver
         PRODUCT_NAME: YoloInfer
         TARGETED_DEVICE_FAMILY: "1,2"
         GENERATE_INFOPLIST_FILE: NO
