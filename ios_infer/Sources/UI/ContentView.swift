@@ -8,10 +8,10 @@ struct ContentView: View {
             ScrollView {
                 VStack(spacing: 16) {
                     statusCard
+                    controlsCard
                     previewCard
                     displayCard
                     classFilterCard
-                    controlsCard
                     metricsRow
                     connectionCard
                     logCard
