@@ -20,12 +20,16 @@ concurrency:
   group: ios-build-${{ github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: write
+
 env:
   GITHUB_TOKEN: ${{ github.token }}
   MODEL_URL: ${{ secrets.MODEL_URL }}
   MODEL_NAME: "烨_八宝粥_1113_320x320.onnx"
   MODEL_RELEASE_TAG: "model-v1"
   MODEL_ASSET: "_._1113_320x320.onnx"
+  IPA_RELEASE_TAG: "ipa-latest"
   MLPACKAGE_DIR: "ios_infer/Models/Yolo320.mlpackage"
   MLMODELC_DIR: "ios_infer/Models/Yolo320.mlmodelc"
 
@@ -331,6 +335,24 @@ jobs:
           path: ios_infer/CoreSight-ORT-unsigned.ipa
           if-no-files-found: warn
           retention-days: 30
+
+      # Actions 产物需要登录鉴权且签名地址会过期，第三方加速站拉不动。
+      # 这里额外发到 Release，得到公开直链，加速站可直接代理。
+      - name: Publish IPA to public Release
+        if: github.event_name != 'pull_request'
+        working-directory: ios_infer
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG="${IPA_RELEASE_TAG}"
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" \
+              --title "核视 CoreSight IPA（自动构建）" \
+              --notes "main 分支每次构建自动覆盖。文件：CoreSight-ORT-unsigned.ipa"
+          fi
+          gh release upload "$TAG" CoreSight-ORT-unsigned.ipa --clobber
+          echo "公开直链: https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/CoreSight-ORT-unsigned.ipa"
 
   # ================================================================ 4) 说明汇总
   summary:
