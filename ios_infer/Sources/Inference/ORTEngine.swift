@@ -26,7 +26,13 @@ final class ORTEngine: InferenceEngine {
             return Data(bytes: base, count: buffer.count * MemoryLayout<Float>.size)
         }
 
-        guard let result = try core.run(input: data, shape: [1, 3, inputSize, inputSize]) as ORTEngineResult? else {
+        let shape: [NSNumber] = [
+            NSNumber(value: 1),
+            NSNumber(value: 3),
+            NSNumber(value: inputSize),
+            NSNumber(value: inputSize)
+        ]
+        guard let result = try core.run(withInput: data, shape: shape) as ORTEngineResult? else {
             throw InferenceError.failed("ONNX Runtime 无输出")
         }
 
