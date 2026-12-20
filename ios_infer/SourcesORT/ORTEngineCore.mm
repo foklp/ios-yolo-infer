@@ -214,8 +214,8 @@
     if (![self checkStatus:status error:error]) { return nil; }
 
     NSUInteger outCount = _outputNames.count;
-    const char **outputNames = calloc(outCount, sizeof(char *));
-    OrtValue **outputs = calloc(outCount, sizeof(OrtValue *));
+    const char **outputNames = (const char **)calloc(outCount, sizeof(char *));
+    OrtValue **outputs = (OrtValue **)calloc(outCount, sizeof(OrtValue *));
     for (NSUInteger i = 0; i < outCount; i++) {
         outputNames[i] = _outputNames[i].UTF8String;
     }
@@ -247,7 +247,7 @@
 
         size_t rank = 0;
         _api->GetDimensionsCount(info, &rank);
-        int64_t *outDims = calloc(rank, sizeof(int64_t));
+        int64_t *outDims = (int64_t *)calloc(rank, sizeof(int64_t));
         _api->GetDimensions(info, outDims, rank);
 
         size_t elementCount = 0;
