@@ -31,9 +31,14 @@ enum InferenceSetup {
         let engine: InferenceEngine?
         let name: String
         let detail: String
+        /// 引擎实际使用的输入边长（Core ML 会以模型描述为准，可能与设置不同）。
+        let inputSize: Int
     }
 
-    static func make(inputSize: Int = Proto.inputSize, numClasses: Int = ClassCatalog.count) -> Result {
+    static func make(
+        inputSize: Int = InputSizeStore.shared.value,
+        numClasses: Int = ClassCatalog.count
+    ) -> Result {
         var notes: [String] = []
         // 用户导入的模型（Documents/models/current.*），没有则为 nil。
         let imported = ModelStore.shared.current()?.url
@@ -45,7 +50,8 @@ enum InferenceSetup {
                 return Result(
                     engine: engine,
                     name: engine.name,
-                    detail: "\(url.lastPathComponent) · \(ModelStore.sizeText(of: url))"
+                    detail: "\(url.lastPathComponent) · \(ModelStore.sizeText(of: url)) · 输入 \(inputSize)×\(inputSize)",
+                    inputSize: inputSize
                 )
             } catch {
                 notes.append("ORT 加载失败(\(url.lastPathComponent)): \(error.localizedDescription)")
@@ -60,14 +66,15 @@ enum InferenceSetup {
                 return Result(
                     engine: engine,
                     name: engine.name,
-                    detail: "\(url.lastPathComponent) · \(ModelStore.sizeText(of: url))"
+                    detail: "\(url.lastPathComponent) · \(ModelStore.sizeText(of: url)) · 输入 \(engine.inputSize)×\(engine.inputSize)",
+                    inputSize: engine.inputSize
                 )
             }
             notes.append("Core ML 加载失败: \(url.lastPathComponent)")
         }
 
         notes.append("没有模型时只回空结果，协议链路仍可自测")
-        return Result(engine: nil, name: "未加载模型", detail: notes.joined(separator: " · "))
+        return Result(engine: nil, name: "未加载模型", detail: notes.joined(separator: " · "), inputSize: inputSize)
     }
 
     private static func onnxURL(preferred: URL?) -> URL? {
@@ -139,6 +146,8 @@ final class InferCore {
     var onPreview: ((CVPixelBuffer, [Detection]) -> Void)?
     /// fmt=5 请求每帧的控制结果回调，供界面调试区显示。
     var onControl: ((ControlResult) -> Void)?
+    /// 推理失败（例如模型输入边长与当前设置不一致），只用于界面提示。
+    var onInferError: ((String) -> Void)?
 
     init(engine: InferenceEngine?) {
         self.engine = engine
@@ -155,7 +164,14 @@ final class InferCore {
         if let pixelBuffer = Self.pixelBuffer(for: request) {
             if let engine {
                 let start = DispatchTime.now()
-                let raw = (try? engine.infer(pixelBuffer: pixelBuffer)) ?? []
+                var raw: [Detection] = []
+                do {
+                    raw = try engine.infer(pixelBuffer: pixelBuffer)
+                } catch {
+                    // 尺寸不一致（模型 416 但设置 320）等错误抛给界面，
+                    // 避免出现"链路通、infer_ms 正常、但一直 0 框"却查不到原因。
+                    onInferError?(error.localizedDescription)
+                }
                 let elapsed = TimeUtil.msSince(start)
 
                 counterLock.lock()
@@ -196,7 +212,7 @@ final class InferCore {
     }
 
     private static func pixelBuffer(for request: InferRequest) -> CVPixelBuffer? {
-        let size = Proto.inputSize
+        let size = InputSizeStore.shared.value
         switch request.format {
         case .jpeg, .jpegWithControl:
             return ImageDecoder.pixelBuffer(fromJPEG: request.payload, size: size)

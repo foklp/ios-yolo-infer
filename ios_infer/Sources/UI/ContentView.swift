@@ -89,6 +89,7 @@ struct ContentView: View {
             VStack(alignment: .leading, spacing: 10) {
                 CSInfoRow(label: "监听", value: vm.statusText)
                 CSInfoRow(label: "引擎", value: vm.engineName)
+                CSInfoRow(label: "输入", value: "\(vm.inputSize)×\(vm.inputSize)（模型）")
 
                 LazyVGrid(
                     columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)],
@@ -147,7 +148,7 @@ struct ContentView: View {
     // MARK: - 回显
 
     private var previewCard: some View {
-        CSCard(title: "回显", subtitle: "320×320 ROI · 检测框 · 准星") {
+        CSCard(title: "回显", subtitle: "\(vm.inputSize)×\(vm.inputSize) ROI · 检测框 · 准星") {
             VStack(alignment: .leading, spacing: 10) {
                 FramePreviewView(
                     image: vm.previewImage,
@@ -155,7 +156,8 @@ struct ContentView: View {
                     showBoxes: vm.showBoxes,
                     showCrosshair: vm.showCrosshair,
                     crosshair: CGPoint(x: vm.control.crosshairX, y: vm.control.crosshairY),
-                    targetIndex: targetIndex
+                    targetIndex: targetIndex,
+                    inputSide: vm.inputSize
                 )
 
                 HStack(spacing: 18) {
@@ -385,14 +387,14 @@ struct ContentView: View {
             CSSliderRow(
                 title: "准星 X",
                 value: $vm.control.crosshairX,
-                range: ControlSettings.Limits.crosshair,
+                range: 0...Double(vm.inputSize),
                 format: "%.0f",
                 unit: " px"
             )
             CSSliderRow(
                 title: "准星 Y",
                 value: $vm.control.crosshairY,
-                range: ControlSettings.Limits.crosshair,
+                range: 0...Double(vm.inputSize),
                 format: "%.0f",
                 unit: " px"
             )
@@ -425,6 +427,21 @@ struct ContentView: View {
                             .font(.system(size: 12))
                             .foregroundStyle(.secondary)
                     }
+                }
+
+                HStack(spacing: 10) {
+                    Text("输入边长")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                    Picker("输入边长", selection: Binding(
+                        get: { vm.inputSize },
+                        set: { vm.setInputSize($0) }
+                    )) {
+                        ForEach(InputSizeStore.options, id: \.self) { size in
+                            Text("\(size)").tag(size)
+                        }
+                    }
+                    .pickerStyle(.segmented)
                 }
 
                 HStack(spacing: 10) {
@@ -461,6 +478,10 @@ struct ContentView: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
 
+                Text("输入边长必须与模型一致：320 模型选 320，416 模型选 416。选错会一直 0 框，日志里会有 ORT 报错原文。")
+                    .font(.system(size: 10))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
                 Text("选不到文件时：先在「文件」App 里把 .onnx 存到「我的 iPhone」本地目录再选。")
                     .font(.system(size: 10))
                     .foregroundStyle(.secondary)

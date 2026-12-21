@@ -108,7 +108,11 @@ final class TCPInferServer {
 
     private func handle(body: [UInt8], peer: String, receiveTime: DispatchTime, connection: NWConnection) {
         guard let request = InferRequest.decode(body) else {
-            events?.serverDidRejectFrame(peer: peer, reason: "协议解析失败（\(body.count) 字节）")
+            let expected = InputSizeStore.shared.value
+            events?.serverDidRejectFrame(
+                peer: peer,
+                reason: "协议解析失败（\(body.count) 字节，当前期望 \(expected)×\(expected) 帧）"
+            )
             return
         }
         events?.serverDidReceiveFrame(peer: peer, payloadBytes: request.payload.count)

@@ -58,8 +58,8 @@ targets:
         CFBundleDisplayName: 核视
         CFBundleName: CoreSight
         CFBundleIconName: AppIcon
-        CFBundleShortVersionString: "3.0"
-        CFBundleVersion: "4"
+        CFBundleShortVersionString: "3.1"
+        CFBundleVersion: "5"
         LSRequiresIPhoneOS: true
         ITSAppUsesNonExemptEncryption: false
         UILaunchScreen: {}

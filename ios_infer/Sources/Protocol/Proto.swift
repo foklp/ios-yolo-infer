@@ -27,7 +27,7 @@ enum Proto {
     /// 单条消息体上限，防御性限制，避免异常长度导致内存暴涨。
     static let maxPayload = 8 * 1024 * 1024
 
-    /// 服务端固定输入边长。
+    /// 默认输入边长（原版模型）。实际生效值见 `InputSizeStore`，支持 320 / 416 切换。
     static let inputSize: Int = 320
 
     /// payload 编码格式。
@@ -143,7 +143,9 @@ struct InferRequest {
         guard Int(len) == body.count - Proto.requestHeaderSize else { return nil }
         guard len <= UInt32(Proto.maxPayload) else { return nil }
         guard let fmt = Proto.Format(rawValue: fmtRaw) else { return nil }
-        guard w == UInt16(Proto.inputSize), h == UInt16(Proto.inputSize) else { return nil }
+        // 帧边长必须与模型输入边长一致（320 或 416，见 InputSizeStore）。
+        let expected = UInt16(InputSizeStore.shared.value)
+        guard w == expected, h == expected else { return nil }
 
         let payload = Data(body[Proto.requestHeaderSize...])
         return InferRequest(seq: seq, tsMs: ts, width: w, height: h, format: fmt, payload: payload)

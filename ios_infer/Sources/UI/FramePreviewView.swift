@@ -1,18 +1,20 @@
 import SwiftUI
 
-/// 320x320 ROI 回显：检测框 + 中心准星 + 当前锁定目标。
-/// 所有坐标按 320 输入空间线性缩放到显示尺寸。
+/// 320/416 ROI 回显：检测框 + 中心准星 + 当前锁定目标。
+/// 所有坐标按输入空间（320 或 416）线性缩放到显示尺寸。
 struct FramePreviewView: View {
     let image: UIImage?
     let detections: [Detection]
     let showBoxes: Bool
     let showCrosshair: Bool
-    /// 准星位置（320 空间），默认正中心，可在参数区改。
+    /// 准星位置（输入空间），默认正中心，可在参数区改。
     var crosshair: CGPoint = CGPoint(x: 160, y: 160)
     /// 控制选中的目标下标，用于高亮。
     var targetIndex: Int? = nil
+    /// 模型输入边长（320 / 416）。
+    var inputSide: Int = InputSizeStore.shared.value
 
-    private let inputSize = CGFloat(Proto.inputSize)
+    private var inputSize: CGFloat { CGFloat(inputSide) }
 
     var body: some View {
         ZStack {
@@ -25,7 +27,7 @@ struct FramePreviewView: View {
                     .interpolation(.none)
                     .scaledToFit()
             } else {
-                Text("等待 Android 320×320 画面…")
+                Text("等待 Android \(inputSide)×\(inputSide) 画面…")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }

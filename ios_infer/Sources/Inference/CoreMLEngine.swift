@@ -32,10 +32,13 @@ final class CoreMLEngine: InferenceEngine {
         self.isImageInput = input.value.type == .image
 
         let constraint = input.value.multiArrayConstraint
-        self.inputShape = constraint?.shape.map { $0.intValue } ?? [1, 3, inputSize, inputSize]
+        let shape = constraint?.shape.map { $0.intValue } ?? []
+        // Core ML 能直接读到模型输入形状，以模型为准（设置值与模型不一致时不会白跑）。
+        let side = (shape.count == 4 && shape[3] >= 64) ? shape[3] : inputSize
+        self.inputShape = shape.isEmpty ? [1, 3, side, side] : shape
         self.inputDataType = constraint?.dataType ?? .float32
-        self.inputSize = inputSize
-        self.post = YoloPostprocessor(inputSize: inputSize, numClasses: numClasses)
+        self.inputSize = side
+        self.post = YoloPostprocessor(inputSize: side, numClasses: numClasses)
         self.name = "Core ML"
     }
 

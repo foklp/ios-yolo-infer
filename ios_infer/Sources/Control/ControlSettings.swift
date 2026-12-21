@@ -104,7 +104,8 @@ struct ControlSettings: Codable, Equatable {
         static let predictionGain = 0.0...2.0
         static let lockHold = 50...2000
         static let switchDistance = 10.0...320.0
-        static let crosshair = 0.0...320.0
+        /// 准星坐标：按最大支持边长（416）留足，UI 再按当前边长收窄。
+        static let crosshair = 0.0...416.0
         static let timeoutOptions = [100, 150, 200]
     }
 

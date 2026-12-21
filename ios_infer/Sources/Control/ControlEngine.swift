@@ -194,7 +194,7 @@ final class ControlEngine {
         if abs(ey) < s.deadzonePx { ey = 0 }
 
         // 6) 加速度曲线 + 比例系数
-        let half = Double(Proto.inputSize) / 2
+        let half = Double(InputSizeStore.shared.value) / 2
         func shaped(_ v: Double) -> Double {
             guard v != 0 else { return 0 }
             let ratio = min(abs(v) / half, 1)

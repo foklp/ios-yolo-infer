@@ -64,6 +64,8 @@ final class ServerViewModel: ObservableObject {
     @Published private(set) var modelInfo: ModelInfo?
     @Published private(set) var modelNote = ""
     @Published private(set) var isImportingModel = false
+    /// 当前生效的模型输入边长（320 / 416），协议校验与回显都按它来。
+    @Published private(set) var inputSize = InputSizeStore.shared.value
 
     // MARK: 类目过滤
 
@@ -98,6 +100,8 @@ final class ServerViewModel: ObservableObject {
     private var receiveStamps: [CFAbsoluteTime] = []
     private var controlStamps: [CFAbsoluteTime] = []
     private var sendStamps: [CFAbsoluteTime] = []
+    private var lastInferError = ""
+    private var lastInferErrorAt: TimeInterval = 0
     private var fpsTimer: Timer?
 
     private static let timeFormatter: DateFormatter = {
@@ -150,6 +154,9 @@ final class ServerViewModel: ObservableObject {
             loadedCore.onControl = { [weak self] result in
                 self?.publishControl(result)
             }
+            loadedCore.onInferError = { [weak self] message in
+                self?.noteInferError(message)
+            }
 
             DispatchQueue.main.async {
                 guard let self else { return }
@@ -157,6 +164,8 @@ final class ServerViewModel: ObservableObject {
                 self.engineName = result.name
                 self.engineDetail = result.detail
                 self.isBusy = false
+                // Core ML 会以模型描述为准，这里把生效边长同步给协议校验与回显。
+                self.applyInputSize(result.inputSize, rescaleCrosshair: true)
                 guard self.wantedRunning else {
                     self.statusText = "已停止"
                     return
@@ -188,6 +197,38 @@ final class ServerViewModel: ObservableObject {
         guard wantedRunning, tcp == nil, !isBusy else { return }
         localIPs = LocalIP.addresses()
         launchServer()
+    }
+
+    // MARK: - 输入边长
+
+    /// 切换模型输入边长（320 / 416）。协议校验、解码、张量、后处理、准星都跟着变，
+    /// 所以必须重建引擎，这里先停监听再重载。
+    func setInputSize(_ size: Int) {
+        guard size != inputSize else { return }
+        guard !isBusy, !isImportingModel else {
+            append("正在忙，稍后再切换输入边长")
+            return
+        }
+        applyInputSize(size, rescaleCrosshair: true)
+        append("输入边长切换为 \(size)×\(size)，重载模型并停掉旧监听")
+        reloadModel()
+    }
+
+    /// 写生效边长；顺带按比例挪准星，避免 320→416 后准星跑到左上角。
+    private func applyInputSize(_ size: Int, rescaleCrosshair: Bool) {
+        let old = InputSizeStore.shared.value
+        guard InputSizeStore.shared.set(size) else {
+            inputSize = size
+            return
+        }
+        inputSize = size
+        guard rescaleCrosshair, old > 0, old != size else { return }
+        let ratio = Double(size) / Double(old)
+        isApplyingControl = true
+        control.crosshairX = (control.crosshairX * ratio).rounded().clamped(ControlSettings.Limits.crosshair)
+        control.crosshairY = (control.crosshairY * ratio).rounded().clamped(ControlSettings.Limits.crosshair)
+        isApplyingControl = false
+        ControlEngine.shared.update(control)
     }
 
     // MARK: - 模型管理
@@ -350,6 +391,19 @@ final class ServerViewModel: ObservableObject {
             self.previewDetections = detections
             self.frameWidth = width
             self.frameHeight = height
+            self.lastInferError = ""
+        }
+    }
+
+    /// 推理报错（多为模型输入边长与设置不一致）：同样的错误 3 秒内只记一条。
+    private func noteInferError(_ message: String) {
+        let now = Date().timeIntervalSinceReferenceDate
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            guard message != self.lastInferError || now - self.lastInferErrorAt > 3 else { return }
+            self.lastInferError = message
+            self.lastInferErrorAt = now
+            self.append("⚠️ 推理失败: \(message)")
         }
     }
 
