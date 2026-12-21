@@ -1,6 +1,14 @@
 # 模型放置目录
 
-App 启动时自动查找，**不需要改代码**：先找 App Bundle 根目录，再找沙盒 `Documents/`。
+**模型不随 IPA 分发**：用户在 App 内点「导入模型」选本地 `.onnx`，
+App 会把它复制到沙盒 `Documents/models/current.onnx` 并自动重载引擎。
+
+启动时的查找顺序（`Sources/Inference/InferenceEngine.swift`）：
+
+1. `Documents/models/current.onnx`（App 内导入的，推荐）
+2. App Bundle 根目录 / `Models/` 子目录（CI 已不再注入，仅历史兼容）
+3. `Documents/` 根目录（历史兼容）
+
 硬性约束：输入固定 **1x3x320x320**、fp32、**不量化、不降分辨率、不改结构**。
 
 ## 真实模型（Release `model-v1`）

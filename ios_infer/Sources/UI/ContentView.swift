@@ -1,301 +1,571 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct ContentView: View {
     @ObservedObject var vm: ServerViewModel
 
+    @State private var showModelPicker = false
+    @State private var showJSONPicker = false
+    @State private var shareItem: ShareItem?
+    @State private var showParams = true
+    @State private var showClasses = false
+    @State private var showDebug = true
+
     var body: some View {
-        NavigationStack {
-            ScrollView {
-                VStack(spacing: 16) {
-                    statusCard
-                    controlsCard
-                    previewCard
-                    displayCard
-                    classFilterCard
-                    metricsRow
-                    connectionCard
-                    logCard
-                }
-                .padding(16)
+        ScrollView {
+            VStack(spacing: 14) {
+                header
+                statusCard
+                previewCard
+                controlCard
+                paramsCard
+                modelCard
+                debugCard
+                logCard
             }
-            .background(Color(red: 0.06, green: 0.07, blue: 0.09).ignoresSafeArea())
-            .navigationTitle(CoreSightInfo.navTitle)
-            .navigationBarTitleDisplayMode(.inline)
+            .padding(.horizontal, 16)
+            .padding(.top, 8)
+            .padding(.bottom, 28)
         }
+        .background(CSPalette.background.ignoresSafeArea())
         .preferredColorScheme(.dark)
+        .sheet(isPresented: $showModelPicker) {
+            DocumentPicker(types: [.data]) { url in
+                vm.importModel(from: url)
+            }
+        }
+        .sheet(isPresented: $showJSONPicker) {
+            DocumentPicker(types: [.json]) { url in
+                vm.importControlJSON(from: url)
+            }
+        }
+        .sheet(item: $shareItem) { item in
+            ShareSheet(items: [item.url])
+        }
+    }
+
+    // MARK: - 顶部标题
+
+    private var header: some View {
+        HStack(spacing: 12) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(CSPalette.accent.opacity(0.16))
+                Image(systemName: "scope")
+                    .font(.system(size: 21, weight: .semibold))
+                    .foregroundStyle(CSPalette.accent)
+            }
+            .frame(width: 46, height: 46)
+
+            VStack(alignment: .leading, spacing: 1) {
+                Text(CoreSightInfo.appTitle)
+                    .font(.system(size: 21, weight: .bold))
+                Text(CoreSightInfo.subtitle)
+                    .font(.system(size: 11, weight: .medium))
+                    .tracking(0.8)
+                    .foregroundStyle(.secondary)
+            }
+
+            Spacer(minLength: 0)
+
+            HStack(spacing: 6) {
+                Circle()
+                    .fill(vm.isListening ? CSPalette.accent : Color.gray)
+                    .frame(width: 7, height: 7)
+                Text(vm.isListening ? "监听中" : (vm.isBusy ? "加载中" : "未监听"))
+                    .font(.system(size: 11, weight: .semibold))
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(Capsule().fill(Color.white.opacity(0.08)))
+        }
     }
 
     // MARK: - 状态
 
     private var statusCard: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 10) {
-                Circle()
-                    .fill(vm.isListening ? Color.green : Color.red)
-                    .frame(width: 12, height: 12)
-                Text(vm.statusText)
-                    .font(.headline)
-                Spacer()
-                if vm.isBusy {
-                    ProgressView().scaleEffect(0.8)
+        CSCard(title: "状态", subtitle: "TCP :\(ServerPort.value)") {
+            VStack(alignment: .leading, spacing: 10) {
+                CSInfoRow(label: "监听", value: vm.statusText)
+                CSInfoRow(label: "引擎", value: vm.engineName)
+
+                LazyVGrid(
+                    columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)],
+                    spacing: 8
+                ) {
+                    CSStatTile(title: "收包数", value: "\(vm.packetCount)", unit: "帧")
+                    CSStatTile(title: "infer_ms", value: "\(vm.lastInferMs)", unit: "ms")
+                    CSStatTile(title: "回包", value: String(format: "%.1f", vm.lastReplyMs), unit: "ms")
+                    CSStatTile(title: "检测数量", value: "\(vm.lastCount)", unit: "个")
+                    CSStatTile(
+                        title: "帧尺寸",
+                        value: vm.frameWidth > 0 ? "\(vm.frameWidth)×\(vm.frameHeight)" : "-"
+                    )
+                    CSStatTile(title: "收包 fps", value: String(format: "%.0f", vm.receiveFps), unit: "帧/秒")
+                }
+
+                HStack(spacing: 10) {
+                    Button {
+                        if vm.isListening {
+                            vm.stop()
+                        } else {
+                            vm.start()
+                        }
+                    } label: {
+                        Text(vm.isListening ? "停止监听" : "启动监听")
+                            .font(.system(size: 14, weight: .semibold))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 10)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(vm.isListening ? Color(red: 0.85, green: 0.25, blue: 0.25) : CSPalette.accent)
+                    .foregroundStyle(vm.isListening ? Color.white : Color.black)
+
+                    Button {
+                        vm.resetStats()
+                    } label: {
+                        Text("清零")
+                            .font(.system(size: 14, weight: .semibold))
+                            .frame(width: 76)
+                            .padding(.vertical, 10)
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(.white)
+                }
+
+                if !vm.engineDetail.isEmpty {
+                    Text(vm.engineDetail)
+                        .font(.system(size: 10))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
-
-            InfoRow(label: "引擎", value: vm.engineName)
-            if !vm.engineDetail.isEmpty {
-                Text(vm.engineDetail)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            InfoRow(label: "传输", value: "TCP :\(ServerPort.value)")
         }
-        .padding(16)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(CardBackground())
     }
 
-    // MARK: - 画面回显
+    // MARK: - 回显
 
     private var previewCard: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text("Android ROI 回显")
-                    .font(.subheadline.weight(.semibold))
-                Spacer()
-                Text(vm.frameWidth > 0 ? "\(vm.frameWidth)×\(vm.frameHeight)" : "等待画面")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-            }
+        CSCard(title: "回显", subtitle: "320×320 ROI · 检测框 · 准星") {
+            VStack(alignment: .leading, spacing: 10) {
+                FramePreviewView(
+                    image: vm.previewImage,
+                    detections: vm.previewDetections,
+                    showBoxes: vm.showBoxes,
+                    showCrosshair: vm.showCrosshair,
+                    crosshair: CGPoint(x: vm.control.crosshairX, y: vm.control.crosshairY),
+                    targetIndex: targetIndex
+                )
 
-            FramePreviewView(
-                image: vm.previewImage,
-                detections: vm.previewDetections,
-                showBoxes: vm.showBoxes,
-                showCrosshair: vm.showCrosshair
-            )
-        }
-        .padding(16)
-        .background(CardBackground())
-    }
-
-    // MARK: - 显示开关
-
-    private var displayCard: some View {
-        VStack(spacing: 10) {
-            Toggle(isOn: $vm.showBoxes) {
-                Text("显示检测框").font(.subheadline)
-            }
-            Toggle(isOn: $vm.showCrosshair) {
-                Text("显示中心准星").font(.subheadline)
-            }
-        }
-        .padding(16)
-        .background(CardBackground())
-    }
-
-    // MARK: - 类目过滤
-
-    private var classFilterCard: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text("类目过滤")
-                    .font(.subheadline.weight(.semibold))
-                Spacer()
-                Text("\(vm.enabledClasses.count)/\(ClassCatalog.count) 开启")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-            }
-
-            ForEach(ClassCatalog.items) { item in
-                Toggle(isOn: Binding(
-                    get: { vm.isClassEnabled(item.id) },
-                    set: { vm.setClassEnabled(item.id, $0) }
-                )) {
-                    HStack(spacing: 8) {
-                        Circle()
-                            .fill(item.color)
-                            .frame(width: 9, height: 9)
-                        Text("\(item.id) · \(item.name)")
-                            .font(.subheadline)
-                    }
+                HStack(spacing: 18) {
+                    Toggle("显示检测框", isOn: $vm.showBoxes)
+                        .tint(CSPalette.accent)
+                    Toggle("显示准星", isOn: $vm.showCrosshair)
+                        .tint(CSPalette.accent)
                 }
+                .font(.system(size: 12))
             }
-
-            Text("未勾选的类目只在推理后过滤：不回包、不上屏，模型仍然完整推理。")
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
         }
-        .padding(16)
-        .background(CardBackground())
     }
 
     // MARK: - 控制
 
-    private var controlsCard: some View {
-        VStack(spacing: 14) {
-            HStack(spacing: 12) {
-                Button {
-                    if vm.isListening {
-                        vm.stop()
-                    } else {
-                        vm.start()
-                    }
-                } label: {
-                    Text(vm.isListening ? "停止监听" : "启动监听")
-                        .font(.headline)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 12)
-                        .background(vm.isListening ? Color.red.opacity(0.85) : Color.accentColor)
-                        .foregroundStyle(.white)
-                        .clipShape(RoundedRectangle(cornerRadius: 12))
-                }
+    private var controlCard: some View {
+        CSCard(title: "控制", subtitle: vm.control.summary) {
+            VStack(alignment: .leading, spacing: 12) {
+                CSToggleRow(
+                    title: "控制总开关",
+                    hint: "关闭时回包只带原始检测框，dx/dy 恒为 0",
+                    isOn: $vm.control.controlEnabled
+                )
 
-                Button {
-                    vm.resetStats()
-                } label: {
-                    Text("清零")
-                        .font(.headline)
-                        .frame(width: 88)
-                        .padding(.vertical, 12)
-                        .background(Color.white.opacity(0.12))
-                        .foregroundStyle(.white)
-                        .clipShape(RoundedRectangle(cornerRadius: 12))
-                }
+                Divider().background(Color.white.opacity(0.08))
+
+                targetSection
+                sendSection
+
+                Divider().background(Color.white.opacity(0.08))
+
+                classFilterSection
             }
-
-            Text("只保留 TCP :9000 推理链路：收到 320×320 帧 → 本机推理 → 过滤类目 → 回包。")
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .padding(16)
-        .background(CardBackground())
     }
 
-    // MARK: - 指标
+    private var targetSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("目标选择模式")
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+            Picker("目标选择模式", selection: $vm.control.targetMode) {
+                ForEach(TargetMode.allCases) { mode in
+                    Text(mode.title).tag(mode)
+                }
+            }
+            .pickerStyle(.segmented)
 
-    private var metricsRow: some View {
-        HStack(spacing: 12) {
-            MetricCard(
-                title: "收包 fps",
-                value: String(format: "%.1f", vm.receiveFps),
-                unit: "帧/秒"
+            Text("锁定部位")
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+            Picker("锁定部位", selection: $vm.control.aimPart) {
+                ForEach(AimPart.allCases) { part in
+                    Text(part.title).tag(part)
+                }
+            }
+            .pickerStyle(.segmented)
+        }
+    }
+
+    private var sendSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            CSToggleRow(
+                title: "锁定保持",
+                hint: "仅最近邻锁定模式生效：保持时间内不换目标",
+                isOn: $vm.control.lockEnabled,
+                enabled: vm.control.targetMode == .nearestNeighborLock
             )
-            MetricCard(title: "infer_ms", value: "\(vm.lastInferMs)", unit: "ms")
-            MetricCard(title: "检测数量", value: "\(vm.lastCount)", unit: "个")
+            CSToggleRow(
+                title: "连续发送",
+                hint: "关闭时只在「手动测试」的短窗口内回带位移",
+                isOn: $vm.control.continuousSend
+            )
         }
     }
 
-    // MARK: - 连接信息
+    private var classFilterSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            CSToggleRow(
+                title: "类目过滤",
+                hint: "只影响推理后的回包/上屏/选目标，不重载模型",
+                isOn: $vm.control.classFilterEnabled
+            )
 
-    private var connectionCard: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            InfoRow(label: "对端 IP", value: vm.lastPeer)
-            InfoRow(label: "本机 IP", value: vm.localIPs.first ?? "-")
-            if vm.localIPs.count > 1 {
-                Text(vm.localIPs.dropFirst().joined(separator: "  ·  "))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+            Button {
+                withAnimation(.easeInOut(duration: 0.18)) { showClasses.toggle() }
+            } label: {
+                HStack(spacing: 6) {
+                    Text("已启用类目 \(vm.enabledClasses.count)/\(ClassCatalog.count)")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                    Spacer(minLength: 0)
+                    Image(systemName: showClasses ? "chevron.up" : "chevron.down")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundStyle(.secondary)
+                }
+                .contentShape(Rectangle())
             }
-            InfoRow(label: "帧尺寸", value: vm.frameWidth > 0 ? "\(vm.frameWidth)×\(vm.frameHeight)" : "-")
-            InfoRow(label: "启用类目", value: vm.enabledClassSummary)
-            Divider().background(Color.white.opacity(0.1))
-            Text("Android 端连接本机 IP:9000；个人热点网关为 172.20.10.1，手机通常是 172.20.10.2。")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+            .buttonStyle(.plain)
+
+            if showClasses {
+                ForEach(ClassCatalog.items) { item in
+                    Toggle(isOn: Binding(
+                        get: { vm.isClassEnabled(item.id) },
+                        set: { vm.setClassEnabled(item.id, $0) }
+                    )) {
+                        HStack(spacing: 8) {
+                            Circle()
+                                .fill(item.color)
+                                .frame(width: 8, height: 8)
+                            Text("\(item.id) · \(item.name)")
+                                .font(.system(size: 13))
+                        }
+                    }
+                    .tint(CSPalette.accent)
+                    .disabled(!vm.control.classFilterEnabled)
+                }
+            }
         }
-        .padding(16)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(CardBackground())
+    }
+
+    // MARK: - 参数
+
+    private var paramsCard: some View {
+        CSCollapsibleCard(title: "参数", subtitle: "改动立即生效并持久化", expanded: $showParams) {
+            VStack(alignment: .leading, spacing: 10) {
+                basicParams
+                Divider().background(Color.white.opacity(0.08))
+                timeoutParams
+                Divider().background(Color.white.opacity(0.08))
+                lockParams
+            }
+        }
+    }
+
+    private var basicParams: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            CSSliderRow(
+                title: "灵敏度 kp",
+                value: $vm.control.kp,
+                range: ControlSettings.Limits.kp,
+                format: "%.2f"
+            )
+            CSSliderRow(
+                title: "死区",
+                value: $vm.control.deadzonePx,
+                range: ControlSettings.Limits.deadzone,
+                format: "%.0f",
+                unit: " px"
+            )
+            CSSliderRow(
+                title: "最大单次位移",
+                value: $vm.control.maxStepPx,
+                range: ControlSettings.Limits.maxStep,
+                format: "%.0f",
+                unit: " px"
+            )
+            CSSliderRow(
+                title: "平滑 / 阻尼",
+                value: $vm.control.smoothing,
+                range: ControlSettings.Limits.smoothing,
+                format: "%.2f",
+                hint: "越大越稳、越滞后；0 = 不平滑"
+            )
+            CSSliderRow(
+                title: "加速度指数",
+                value: $vm.control.accelExponent,
+                range: ControlSettings.Limits.accel,
+                format: "%.2f",
+                hint: "1 = 线性，>1 小误差更细腻"
+            )
+            CSSliderRow(
+                title: "最低置信度",
+                value: $vm.control.minConfidence,
+                range: ControlSettings.Limits.minConfidence,
+                format: "%.2f",
+                hint: "低于该值的框不参与选目标（仍会回包）"
+            )
+        }
+    }
+
+    private var timeoutParams: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("超时阈值")
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+            Picker("超时阈值", selection: $vm.control.timeoutMs) {
+                ForEach(ControlSettings.Limits.timeoutOptions, id: \.self) { ms in
+                    Text("\(ms) ms").tag(ms)
+                }
+            }
+            .pickerStyle(.segmented)
+
+            CSToggleRow(
+                title: "预测补偿",
+                hint: "按目标速度提前给位移，默认关闭",
+                isOn: $vm.control.predictionEnabled
+            )
+            CSSliderRow(
+                title: "预测系数",
+                value: $vm.control.predictionGain,
+                range: ControlSettings.Limits.predictionGain,
+                format: "%.2f"
+            )
+        }
+    }
+
+    private var lockParams: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            CSSliderRow(
+                title: "锁定保持时间",
+                value: Binding(
+                    get: { Double(vm.control.lockHoldMs) },
+                    set: { vm.control.lockHoldMs = Int($0.rounded()) }
+                ),
+                range: lockHoldRange,
+                format: "%.0f",
+                unit: " ms"
+            )
+            CSSliderRow(
+                title: "最大切换距离",
+                value: $vm.control.maxSwitchDistancePx,
+                range: ControlSettings.Limits.switchDistance,
+                format: "%.0f",
+                unit: " px"
+            )
+            CSSliderRow(
+                title: "准星 X",
+                value: $vm.control.crosshairX,
+                range: ControlSettings.Limits.crosshair,
+                format: "%.0f",
+                unit: " px"
+            )
+            CSSliderRow(
+                title: "准星 Y",
+                value: $vm.control.crosshairY,
+                range: ControlSettings.Limits.crosshair,
+                format: "%.0f",
+                unit: " px"
+            )
+        }
+    }
+
+    private var lockHoldRange: ClosedRange<Double> {
+        Double(ControlSettings.Limits.lockHold.lowerBound)...Double(ControlSettings.Limits.lockHold.upperBound)
+    }
+
+    // MARK: - 模型
+
+    private var modelCard: some View {
+        CSCard(title: "模型", subtitle: "本地导入 · 不内置进 IPA") {
+            VStack(alignment: .leading, spacing: 10) {
+                if let info = vm.modelInfo {
+                    CSInfoRow(label: "当前模型", value: info.fileName)
+                    CSInfoRow(label: "大小", value: info.sizeText)
+                    CSInfoRow(label: "修改时间", value: info.modifiedText)
+                } else {
+                    Text("未导入模型：先点「导入模型」选择本地 .onnx")
+                        .font(.system(size: 12))
+                        .foregroundStyle(CSPalette.warning)
+                }
+
+                HStack(spacing: 10) {
+                    Button {
+                        showModelPicker = true
+                    } label: {
+                        Text(vm.modelInfo == nil ? "导入模型" : "替换模型")
+                            .font(.system(size: 14, weight: .semibold))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 10)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(CSPalette.accent)
+                    .foregroundStyle(.black)
+
+                    Button {
+                        vm.deleteModel()
+                    } label: {
+                        Text("删除")
+                            .font(.system(size: 14, weight: .semibold))
+                            .frame(width: 76)
+                            .padding(.vertical, 10)
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(Color(red: 0.92, green: 0.33, blue: 0.33))
+                    .disabled(vm.modelInfo == nil)
+                }
+
+                if !vm.modelNote.isEmpty {
+                    Text(vm.modelNote)
+                        .font(.system(size: 10))
+                        .foregroundStyle(CSPalette.warning)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                Text("保存位置：Documents/models/current.onnx。运行中替换会先停监听、再重建推理引擎。")
+                    .font(.system(size: 10))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    // MARK: - 调试
+
+    private var debugCard: some View {
+        CSCollapsibleCard(title: "调试", subtitle: "目标 · 位移 · 参数 JSON", expanded: $showDebug) {
+            VStack(alignment: .leading, spacing: 8) {
+                CSInfoRow(label: "当前目标", value: targetText)
+                CSInfoRow(label: "目标中心", value: centerText)
+                CSInfoRow(label: "dx / dy", value: deltaText)
+                CSInfoRow(label: "实际发送", value: sendText, tint: vm.controlResult?.hasDisplacement == true ? CSPalette.accent : .primary)
+                CSInfoRow(label: "控制 fps", value: String(format: "%.0f", vm.controlFps))
+                CSInfoRow(label: "发送 fps", value: String(format: "%.0f", vm.sendFps))
+
+                HStack(spacing: 10) {
+                    Button {
+                        vm.manualPulse()
+                    } label: {
+                        Text("手动测试")
+                            .font(.system(size: 13, weight: .semibold))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 9)
+                    }
+                    .buttonStyle(.bordered)
+
+                    Button {
+                        if let url = vm.exportControlURL() {
+                            shareItem = ShareItem(url: url)
+                        }
+                    } label: {
+                        Text("导出 JSON")
+                            .font(.system(size: 13, weight: .semibold))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 9)
+                    }
+                    .buttonStyle(.bordered)
+
+                    Button {
+                        showJSONPicker = true
+                    } label: {
+                        Text("导入 JSON")
+                            .font(.system(size: 13, weight: .semibold))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 9)
+                    }
+                    .buttonStyle(.bordered)
+                }
+                .tint(.white)
+
+                Button {
+                    vm.resetControlDefaults()
+                } label: {
+                    Text("恢复默认参数")
+                        .font(.system(size: 13, weight: .semibold))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 9)
+                }
+                .buttonStyle(.bordered)
+                .tint(.white)
+            }
+        }
     }
 
     // MARK: - 日志
 
     private var logCard: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text("事件日志")
-                    .font(.subheadline.weight(.semibold))
-                Spacer()
-                Text("\(vm.logs.count)/30")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-            }
-            if vm.logs.isEmpty {
-                Text("暂无事件")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            } else {
-                ForEach(Array(vm.logs.enumerated()), id: \.offset) { _, line in
-                    Text(line)
-                        .font(.system(.caption2, design: .monospaced))
+        CSCard(title: "事件日志", subtitle: "\(vm.logs.count)/30") {
+            VStack(alignment: .leading, spacing: 6) {
+                if vm.logs.isEmpty {
+                    Text("暂无事件")
+                        .font(.system(size: 12))
                         .foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                } else {
+                    ForEach(Array(vm.logs.enumerated()), id: \.offset) { _, line in
+                        Text(line)
+                            .font(.system(size: 10, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
                 }
             }
         }
-        .padding(16)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(CardBackground())
     }
-}
 
-// MARK: - 组件
+    // MARK: - 调试文本
 
-private struct InfoRow: View {
-    let label: String
-    let value: String
-
-    var body: some View {
-        HStack(alignment: .firstTextBaseline) {
-            Text(label)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .frame(width: 72, alignment: .leading)
-            Text(value)
-                .font(.system(.footnote, design: .monospaced))
-                .foregroundStyle(.primary)
-                .textSelection(.enabled)
-            Spacer(minLength: 0)
-        }
+    private var targetIndex: Int? {
+        guard let result = vm.controlResult, result.targetIndex >= 0 else { return nil }
+        return Int(result.targetIndex)
     }
-}
 
-private struct MetricCard: View {
-    let title: String
-    let value: String
-    let unit: String
-
-    var body: some View {
-        VStack(spacing: 4) {
-            Text(title)
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-            Text(value)
-                .font(.system(size: 26, weight: .semibold, design: .rounded))
-                .minimumScaleFactor(0.6)
-                .lineLimit(1)
-            Text(unit)
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-        }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 14)
-        .background(CardBackground())
+    private var targetText: String {
+        guard let index = targetIndex, index < vm.previewDetections.count else { return "无" }
+        let det = vm.previewDetections[index]
+        return "\(ClassCatalog.name(det.classId)) · \(String(format: "%.2f", det.score))"
     }
-}
 
-private struct CardBackground: View {
-    var body: some View {
-        RoundedRectangle(cornerRadius: 16)
-            .fill(Color.white.opacity(0.06))
-            .overlay(
-                RoundedRectangle(cornerRadius: 16)
-                    .stroke(Color.white.opacity(0.08), lineWidth: 1)
-            )
+    private var centerText: String {
+        guard let result = vm.controlResult, result.hasTarget else { return "-" }
+        return String(format: "%.1f, %.1f", result.cx, result.cy)
+    }
+
+    private var deltaText: String {
+        guard let result = vm.controlResult else { return "-" }
+        return String(format: "%.1f / %.1f", result.dx, result.dy)
+    }
+
+    private var sendText: String {
+        guard let result = vm.controlResult, result.hasDisplacement else { return "0.0 / 0.0" }
+        return String(format: "%.1f / %.1f", result.dx, result.dy)
     }
 }
 

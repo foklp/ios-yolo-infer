@@ -21,6 +21,11 @@ enum InferenceError: LocalizedError {
 }
 
 /// 引擎工厂：优先 ONNX Runtime（编译了 ORT 版本时），否则 Core ML，最后空引擎。
+///
+/// 模型优先顺序：
+/// 1. 用户从「导入模型」放进 `Documents/models/current.onnx` 的文件（推荐，IPA 不含模型）
+/// 2. 历史行为：App Bundle 根目录 / Models 子目录
+/// 3. 历史行为：`Documents/` 根目录
 enum InferenceSetup {
     struct Result {
         let engine: InferenceEngine?
@@ -30,31 +35,52 @@ enum InferenceSetup {
 
     static func make(inputSize: Int = Proto.inputSize, numClasses: Int = ClassCatalog.count) -> Result {
         var notes: [String] = []
+        let imported = ModelStore.shared.current()
 
         #if ORT_AVAILABLE
-        if let url = bundledModel(extensions: ["onnx"]) {
+        if let url = onnxURL(preferred: imported) {
             do {
                 let engine = try ORTEngine(modelURL: url, inputSize: inputSize, numClasses: numClasses)
-                return Result(engine: engine, name: engine.name, detail: "模型: \(url.lastPathComponent)")
+                return Result(
+                    engine: engine,
+                    name: engine.name,
+                    detail: "\(url.lastPathComponent) · \(ModelStore.sizeText(of: url))"
+                )
             } catch {
-                notes.append("ORT 加载失败: \(error.localizedDescription)")
+                notes.append("ORT 加载失败(\(url.lastPathComponent)): \(error.localizedDescription)")
             }
         } else {
-            notes.append("包内/沙盒无 .onnx")
+            notes.append("未导入模型：请点「导入模型」选择 .onnx")
         }
         #endif
 
-        if let url = bundledModel(extensions: ["mlmodelc"]) {
+        if let url = coreMLURL(preferred: imported) {
             if let engine = CoreMLEngine(modelURL: url, inputSize: inputSize, numClasses: numClasses) {
-                return Result(engine: engine, name: engine.name, detail: "模型: \(url.lastPathComponent)")
+                return Result(
+                    engine: engine,
+                    name: engine.name,
+                    detail: "\(url.lastPathComponent) · \(ModelStore.sizeText(of: url))"
+                )
             }
             notes.append("Core ML 加载失败: \(url.lastPathComponent)")
-        } else {
-            notes.append("包内/沙盒无 .mlmodelc")
         }
 
-        notes.append("未加载模型时只回空结果，请按 docs/MODEL_AND_SIGNING.md 放入模型")
+        notes.append("没有模型时只回空结果，协议链路仍可自测")
         return Result(engine: nil, name: "未加载模型", detail: notes.joined(separator: " · "))
+    }
+
+    private static func onnxURL(preferred: URL?) -> URL? {
+        if let preferred, preferred.pathExtension.lowercased() == "onnx" {
+            return preferred
+        }
+        return bundledModel(extensions: ["onnx"])
+    }
+
+    private static func coreMLURL(preferred: URL?) -> URL? {
+        if let preferred, preferred.pathExtension.lowercased() == "mlmodelc" {
+            return preferred
+        }
+        return bundledModel(extensions: ["mlmodelc"])
     }
 
     /// 按优先级查模型：Bundle（App.app/ 根目录）→ 沙盒 Documents（可通过 ifuse/文件 App 放进去，重启生效）。
@@ -103,12 +129,15 @@ enum InferenceSetup {
 final class InferCore {
     private let engine: InferenceEngine?
     private let filter = ClassFilterStore.shared
+    private let control = ControlEngine.shared
     /// 引擎与 EP Session 在 InferCore 生命周期内常驻；这里只跳过首帧预热统计。
     private var completedInferences = 0
     private let counterLock = NSLock()
 
     /// 每解码出一帧 320x320 ROI 就回调（推理队列线程），供界面回显画面与检测框。
     var onPreview: ((CVPixelBuffer, [Detection]) -> Void)?
+    /// fmt=5 请求每帧的控制结果回调，供界面调试区显示。
+    var onControl: ((ControlResult) -> Void)?
 
     init(engine: InferenceEngine?) {
         self.engine = engine
@@ -118,40 +147,57 @@ final class InferCore {
     var engineName: String { engine?.name ?? "未加载模型" }
 
     func respond(_ request: InferRequest) -> InferResponse {
-        let empty = InferResponse(seq: request.seq, tsMs: request.tsMs, inferMs: 0, detections: [])
+        let wantsControl = request.format.wantsControl
+        var detections: [Detection] = []
+        var inferMs: UInt32 = 0
 
-        guard let pixelBuffer = Self.pixelBuffer(for: request) else { return empty }
-        guard let engine else {
-            // 没有模型也要把画面回显出来，方便核对链路。
-            onPreview?(pixelBuffer, [])
-            return empty
+        if let pixelBuffer = Self.pixelBuffer(for: request) {
+            if let engine {
+                let start = DispatchTime.now()
+                let raw = (try? engine.infer(pixelBuffer: pixelBuffer)) ?? []
+                let elapsed = TimeUtil.msSince(start)
+
+                counterLock.lock()
+                let isWarmup = completedInferences == 0
+                completedInferences += 1
+                counterLock.unlock()
+
+                // 类目过滤只发生在推理之后：模型仍然完整推理，未勾选类目不回包、不上屏。
+                // 控制区的「类目过滤」总开关关闭时，回包与上屏都使用模型全部输出，便于排查漏检。
+                detections = control.classFilterEnabled ? filter.filter(raw) : raw
+                onPreview?(pixelBuffer, detections)
+                inferMs = isWarmup ? 0 : UInt32(max(0, elapsed.rounded()))
+            } else {
+                // 没有模型也要把画面回显出来，方便核对链路。
+                onPreview?(pixelBuffer, [])
+            }
         }
 
-        let start = DispatchTime.now()
-        let raw = (try? engine.infer(pixelBuffer: pixelBuffer)) ?? []
-        let elapsed = TimeUtil.msSince(start)
+        guard wantsControl else {
+            return InferResponse(
+                seq: request.seq,
+                tsMs: request.tsMs,
+                inferMs: inferMs,
+                detections: detections
+            )
+        }
 
-        counterLock.lock()
-        let isWarmup = completedInferences == 0
-        completedInferences += 1
-        counterLock.unlock()
-
-        // 类目过滤只发生在推理之后：模型仍然完整推理，未勾选类目不回包、不上屏。
-        let detections = filter.filter(raw)
-        onPreview?(pixelBuffer, detections)
-
+        // 控制结果始终附在 fmt=5 回包尾部：控制关闭时 dx/dy 为 0，只带原始框。
+        let result = control.evaluate(detections: detections)
+        onControl?(result)
         return InferResponse(
             seq: request.seq,
             tsMs: request.tsMs,
-            inferMs: isWarmup ? 0 : UInt32(max(0, elapsed.rounded())),
-            detections: detections
+            inferMs: inferMs,
+            detections: detections,
+            control: result
         )
     }
 
     private static func pixelBuffer(for request: InferRequest) -> CVPixelBuffer? {
         let size = Proto.inputSize
         switch request.format {
-        case .jpeg:
+        case .jpeg, .jpegWithControl:
             return ImageDecoder.pixelBuffer(fromJPEG: request.payload, size: size)
         case .rgb888:
             return ImageDecoder.pixelBuffer(

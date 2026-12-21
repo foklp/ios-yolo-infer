@@ -44,8 +44,10 @@ data class LiveSnapshot(
     val running: Boolean = false,
     val captureFps: Double = 0.0,
     val sendFps: Double = 0.0,
+    val broadcastFps: Double = 0.0,
     val captureFrames: Long = 0,
     val sentFrames: Long = 0,
+    val broadcastPackets: Long = 0,
     val receivedFrames: Long = 0,
     val droppedFrames: Long = 0,
     val rttMs: Long? = null,
@@ -62,6 +64,7 @@ data class LiveSnapshot(
     val staleResponses: Long = 0,
     val payloadMode: String = "-",
     val benchmarkSummary: String = "",
+    val broadcastEnabled: Boolean = false,
     val status: String = "未启动"
 )
 
@@ -71,6 +74,7 @@ private class RealtimeStats {
     val received = AtomicLong()
     val dropped = AtomicLong()
     val stale = AtomicLong()
+    val broadcastSent = AtomicLong()
 
     @Volatile var rttMs: Long? = null
     @Volatile var inferMs: Int? = null
@@ -85,13 +89,16 @@ private class RealtimeStats {
     @Volatile var boxes = 0
     @Volatile var payloadMode = "-"
     @Volatile var benchmarkSummary = ""
+    @Volatile var broadcastEnabled = false
     @Volatile var status = "初始化"
 
     private var windowStartNs = System.nanoTime()
     private var lastCaptured = 0L
     private var lastSent = 0L
+    private var lastBroadcastSent = 0L
     private var captureFps = 0.0
     private var sendFps = 0.0
+    private var broadcastFps = 0.0
 
     fun onReceived(timing: FrameTiming, result: IosInferResult, mode: PayloadMode) {
         rttMs = result.rttMs
@@ -115,20 +122,25 @@ private class RealtimeStats {
         val now = System.nanoTime()
         val captureTotal = captured.get()
         val sendTotal = sent.get()
+        val broadcastTotal = broadcastSent.get()
         val elapsedNs = now - windowStartNs
         if (elapsedNs >= 1_000_000_000L) {
             captureFps = (captureTotal - lastCaptured) * 1_000_000_000.0 / elapsedNs
             sendFps = (sendTotal - lastSent) * 1_000_000_000.0 / elapsedNs
+            broadcastFps = (broadcastTotal - lastBroadcastSent) * 1_000_000_000.0 / elapsedNs
             windowStartNs = now
             lastCaptured = captureTotal
             lastSent = sendTotal
+            lastBroadcastSent = broadcastTotal
         }
         return LiveSnapshot(
             running = running,
             captureFps = if (running) captureFps else 0.0,
             sendFps = if (running) sendFps else 0.0,
+            broadcastFps = if (running && broadcastEnabled) broadcastFps else 0.0,
             captureFrames = captureTotal,
             sentFrames = sendTotal,
+            broadcastPackets = broadcastTotal,
             receivedFrames = received.get(),
             droppedFrames = dropped.get(),
             rttMs = rttMs,
@@ -145,6 +157,7 @@ private class RealtimeStats {
             staleResponses = stale.get(),
             payloadMode = payloadMode,
             benchmarkSummary = benchmarkSummary,
+            broadcastEnabled = broadcastEnabled,
             status = status
         )
     }
@@ -165,8 +178,11 @@ class ScreenCaptureService : Service() {
         const val EXTRA_PORT = "port"
         const val EXTRA_LATEST_ONLY = "latest_only"
         const val EXTRA_PAYLOAD_SELECTION = "payload_selection"
+        const val EXTRA_UDP_BROADCAST = "udp_broadcast"
+        const val EXTRA_SHOW_ROI = "show_roi_overlay"
+        const val EXTRA_HIDE_OVERLAYS = "hide_overlays"
 
-        private const val TAG = "ScreenCapture"
+        private const val TAG = "CoreSight"
         private const val CHANNEL_ID = "screen_capture"
         private const val NOTIFICATION_ID = 41
         private const val SIDE = IosProtocol.INPUT_SIZE
@@ -182,6 +198,18 @@ class ScreenCaptureService : Service() {
         /** 0=AUTO，1..4=PayloadMode。 */
         fun setPayloadSelection(selection: Int) {
             runningInstance?.applyPayloadSelection(selection)
+        }
+
+        fun setUdpBroadcast(enabled: Boolean) {
+            runningInstance?.applyUdpBroadcast(enabled)
+        }
+
+        fun setShowRoiOverlay(enabled: Boolean) {
+            runningInstance?.applyShowRoiOverlay(enabled)
+        }
+
+        fun setHideOverlays(hidden: Boolean) {
+            runningInstance?.applyHideOverlays(hidden)
         }
     }
 
@@ -200,10 +228,14 @@ class ScreenCaptureService : Service() {
         var sentAtNs = 0L
         var sentAtMs = 0L
         var cropMs = 0.0
+        var captureWidth = 0
+        var captureHeight = 0
 
-        fun reset(newId: Long, newMode: PayloadMode) {
+        fun reset(newId: Long, newMode: PayloadMode, newCaptureWidth: Int, newCaptureHeight: Int) {
             id = newId
             mode = newMode
+            captureWidth = newCaptureWidth
+            captureHeight = newCaptureHeight
             capturedAtNs = System.nanoTime()
             capturedAtMs = System.currentTimeMillis()
             sentAtNs = 0L
@@ -230,8 +262,12 @@ class ScreenCaptureService : Service() {
     private val latestSentFrameId = AtomicLong()
     private val uiHandler = Handler(Looper.getMainLooper())
     private val stats = RealtimeStats()
+    private val broadcastLock = Object()
     private val windowManager by lazy { getSystemService(WINDOW_SERVICE) as WindowManager }
 
+    @Volatile private var broadcaster: LocalUdpBroadcaster? = null
+    @Volatile private var showRoiOverlay = true
+    @Volatile private var hideOverlays = false
     @Volatile private var running = false
     @Volatile private var stopping = false
     @Volatile var latestOnly = false
@@ -288,7 +324,12 @@ class ScreenCaptureService : Service() {
 
         return try {
             startCaptureForeground()
-            startProjection(resultCode, resultData, host, port)
+            startProjection(
+                resultCode, resultData, host, port,
+                intent.getBooleanExtra(EXTRA_UDP_BROADCAST, false),
+                intent.getBooleanExtra(EXTRA_SHOW_ROI, true),
+                intent.getBooleanExtra(EXTRA_HIDE_OVERLAYS, false)
+            )
             START_NOT_STICKY
         } catch (e: Throwable) {
             Log.e(TAG, "启动实时采集失败", e)
@@ -307,7 +348,49 @@ class ScreenCaptureService : Service() {
         stats.benchmarkSummary = benchmark.summary()
     }
 
-    private fun startProjection(resultCode: Int, resultData: Intent, host: String, port: Int) {
+    private fun applyUdpBroadcast(enabled: Boolean) {
+        val shouldRun = enabled && running
+        stats.broadcastEnabled = shouldRun
+        synchronized(broadcastLock) {
+            if (!shouldRun) {
+                broadcaster?.stop()
+                broadcaster = null
+            } else if (broadcaster == null) {
+                broadcaster = LocalUdpBroadcaster().apply {
+                    onPacketSent = { stats.broadcastSent.incrementAndGet() }
+                    start()
+                }
+            }
+        }
+    }
+
+    private fun applyShowRoiOverlay(enabled: Boolean) {
+        showRoiOverlay = enabled
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            overlayView?.showRoiOverlay = enabled
+        } else {
+            uiHandler.post { overlayView?.showRoiOverlay = enabled }
+        }
+    }
+
+    private fun applyHideOverlays(hidden: Boolean) {
+        hideOverlays = hidden
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            overlayView?.showOverlays = !hidden
+        } else {
+            uiHandler.post { overlayView?.showOverlays = !hidden }
+        }
+    }
+
+    private fun startProjection(
+        resultCode: Int,
+        resultData: Intent,
+        host: String,
+        port: Int,
+        udpBroadcast: Boolean,
+        roiOverlay: Boolean,
+        hideOverlayLayers: Boolean
+    ) {
         if (!Settings.canDrawOverlays(this)) throw SecurityException("缺少悬浮窗权限")
         // 提前加载 JNI，让启动失败能直接显示在面板，而不是在采集线程崩溃。
         NativeRoi.toString()
@@ -316,6 +399,9 @@ class ScreenCaptureService : Service() {
         stopping = false
         runningInstance = this
         stats.status = "等待屏幕帧"
+        applyUdpBroadcast(udpBroadcast)
+        showRoiOverlay = roiOverlay
+        hideOverlays = hideOverlayLayers
 
         synchronized(poolLock) {
             freeBuffers.clear()
@@ -403,7 +489,7 @@ class ScreenCaptureService : Service() {
                 return
             }
             acquired = frame
-            frame.reset(frameIdGen.incrementAndGet(), captureMode)
+            frame.reset(frameIdGen.incrementAndGet(), captureMode, image.width, image.height)
             val plane = image.planes.firstOrNull()
             if (plane == null) {
                 releaseBuffer(frame)
@@ -466,6 +552,17 @@ class ScreenCaptureService : Service() {
 
                     val accept = !latestOnly || timing.frameId == latestSentFrameId.get()
                     if (accept) {
+                        broadcaster?.let { udp ->
+                            val targets = LocalBroadcastProtocol.mapAndSort(
+                                result.detections,
+                                screenRoi,
+                                frame.captureWidth,
+                                frame.captureHeight,
+                                sourceWidth,
+                                sourceHeight
+                            )
+                            udp.submit(timing.receivedAtMs, targets)
+                        }
                         stats.boxes = result.detections.size
                         stats.status = "已连接 · ${frame.mode.label} · 串行"
                         uiHandler.post {
@@ -523,6 +620,8 @@ class ScreenCaptureService : Service() {
 
     private fun addOverlay() {
         val view = LiveDetectionOverlayView(this)
+        view.showRoiOverlay = showRoiOverlay
+        view.showOverlays = !hideOverlays
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.MATCH_PARENT,
@@ -577,6 +676,7 @@ class ScreenCaptureService : Service() {
         if (stopping) return
         stopping = true
         running = false
+        applyUdpBroadcast(false)
         if (runningInstance === this) runningInstance = null
         uiHandler.removeCallbacks(statsRunnable)
 

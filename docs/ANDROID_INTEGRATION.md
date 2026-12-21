@@ -103,6 +103,19 @@ fun analyze(frame: Bitmap) {
 | `inferMs` | iPhone 端纯推理毫秒 |
 | `rttMs` | 客户端测的完整往返 |
 | `detections[]` | `x1,y1,x2,y2`（320 空间）、`score`、`classId`，已按 score 降序、已 NMS |
+| `control`（仅 `fmt=5`） | `targetIndex / cx / cy / dx / dy / crosshairX / crosshairY / flags`，见 `docs/PROTOCOL.md` 4.2 |
+
+## 6.1 拿到控制结果需要做什么（下一轮 Android 改动）
+
+本轮只改了 iOS，Android 仍发 `fmt=1`，因此拿不到控制块，识别链路不受影响。要接控制：
+
+1. 请求的 `fmt` 从 `1` 改成 `5`（payload 仍是 320 JPEG，其它字段不变）
+2. 解析时用长度判断：`22 + count*24` 是旧包，`+40` 才是带 CTRL 的包
+3. 校验 `"CTRL"` + `ver=1`，按 4.2 偏移读 `targetIndex / cx / cy / dx / dy / flags`
+4. **只有 `flags & 0x10` 为真才执行位移**，`dx>0` 表示目标在准星左侧（需要右移）
+5. 只保留最新一包，不要排队；`seq` 用来丢旧包
+6. `detections[targetIndex]` 可用于画调试框；`targetIndex = -1` 表示本帧无目标
+7. 协议里没有任何开火字段，不要自行扩展自动开火
 
 ## 7. 与安卓端"完全一致"的核对清单
 

@@ -4,6 +4,8 @@ import UIKit
 /// 统一品牌信息：界面标题与日志 TAG。
 enum CoreSightInfo {
     static let name = "核视 CoreSight"
+    static let appTitle = "核视 · 推理端"
+    static let subtitle = "CoreSight Infer"
     static let navTitle = "核视 · 推理端"
     static let logTag = "CoreSight"
 }
@@ -17,7 +19,7 @@ struct CoreSightApp: App {
         WindowGroup {
             ContentView(vm: viewModel)
                 .onAppear {
-                    // iPhone 14 Pro 作为推理端必须前台常亮
+                    // iPhone 作为推理端必须前台常亮，后台会被系统挂起。
                     UIApplication.shared.isIdleTimerDisabled = true
                     viewModel.start()
                 }

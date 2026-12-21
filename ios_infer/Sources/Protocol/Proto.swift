@@ -10,6 +10,7 @@ import Foundation
 ///
 /// 请求：magic "YOLO" + seq(u32) + ts_ms(u64) + w(u16) + h(u16) + fmt(u8) + len(u32) + payload
 /// 响应：magic "RESP" + seq(u32) + ts_ms(u64) + infer_ms(u32) + count(u16) + count * 6 * f32
+///       fmt=5 时在检测框之后追加 40 字节 CTRL 控制块（见 `ControlResult`）。
 enum Proto {
     /// "YOLO"
     static let requestMagic: [UInt8] = [0x59, 0x4F, 0x4C, 0x4F]
@@ -37,6 +38,12 @@ enum Proto {
         case echo = 3
         /// 320x320 RGB565，小端，每像素 2 字节。
         case rgb565 = 4
+        /// 与 `.jpeg` 完全相同的输入，额外要求回包尾部附带 CTRL 控制块。
+        /// 旧客户端（1/2/4）回包不带 CTRL，完全不受影响。
+        case jpegWithControl = 5
+
+        /// 该格式是否要求回包附带控制结果。
+        var wantsControl: Bool { self == .jpegWithControl }
     }
 }
 
@@ -65,8 +72,18 @@ func readF32(_ b: [UInt8], _ o: Int) -> Float {
     Float(bitPattern: readU32(b, o))
 }
 
+@inline(__always)
+func readI32(_ b: [UInt8], _ o: Int) -> Int32 {
+    Int32(bitPattern: readU32(b, o))
+}
+
 extension Data {
     mutating func appendLE(_ v: UInt16) {
+        var x = v.littleEndian
+        Swift.withUnsafeBytes(of: &x) { append(contentsOf: $0) }
+    }
+
+    mutating func appendLE(_ v: Int32) {
         var x = v.littleEndian
         Swift.withUnsafeBytes(of: &x) { append(contentsOf: $0) }
     }
@@ -133,6 +150,105 @@ struct InferRequest {
     }
 }
 
+// MARK: - 控制结果（fmt=5 回包尾部）
+
+/// iOS 侧算好的控制结果，40 字节固定块，紧跟检测框数组之后。
+///
+/// ```
+/// 偏移 0  4  "CTRL"
+/// 偏移 4  1  ver = 1
+/// 偏移 5  1  flags（bit0 控制开启 / bit1 有目标 / bit2 使用预测 / bit3 锁定中 / bit4 本包带有效位移）
+/// 偏移 6  2  保留（0）
+/// 偏移 8  4  i32 targetIndex：目标在 detections 里的下标，-1 表示无目标
+/// 偏移 12 4  f32 cx       目标中心 X（320 空间）
+/// 偏移 16 4  f32 cy       目标中心 Y
+/// 偏移 20 4  f32 dx       crosshairX - cx，经死区/曲线/kp/限幅/平滑处理后的位移
+/// 偏移 24 4  f32 dy       crosshairY - cy
+/// 偏移 28 4  f32 crosshairX
+/// 偏移 32 4  f32 crosshairY
+/// 偏移 36 4  保留（0）
+/// ```
+///
+/// 目标框原始坐标（x1/y1/x2/y2/class_id/conf）直接用 `targetIndex` 去 detections 里取，
+/// 控制关闭时本块仍然存在，但 `flags` 无 bit0/bit4，`dx = dy = 0`。
+struct ControlResult {
+    var flags: UInt8
+    var targetIndex: Int32
+    var cx: Float
+    var cy: Float
+    var dx: Float
+    var dy: Float
+    var crosshairX: Float
+    var crosshairY: Float
+
+    static let magic: [UInt8] = [0x43, 0x54, 0x52, 0x4C] // "CTRL"
+    static let version: UInt8 = 1
+    static let size = 40
+
+    enum Flag {
+        /// 控制总开关打开。
+        static let controlEnabled: UInt8 = 1 << 0
+        /// 本帧选出了目标。
+        static let hasTarget: UInt8 = 1 << 1
+        /// dx/dy 使用了预测补偿。
+        static let prediction: UInt8 = 1 << 2
+        /// 处于锁定保持状态。
+        static let locked: UInt8 = 1 << 3
+        /// 本包带有效位移（dx/dy 可执行）。
+        static let displacement: UInt8 = 1 << 4
+    }
+
+    var controlEnabled: Bool { flags & Flag.controlEnabled != 0 }
+    var hasTarget: Bool { flags & Flag.hasTarget != 0 }
+    var usedPrediction: Bool { flags & Flag.prediction != 0 }
+    var isLocked: Bool { flags & Flag.locked != 0 }
+    var hasDisplacement: Bool { flags & Flag.displacement != 0 }
+
+    /// 无目标 / 控制关闭时使用。
+    static func idle(crosshairX: Float, crosshairY: Float, controlEnabled: Bool) -> ControlResult {
+        ControlResult(
+            flags: controlEnabled ? Flag.controlEnabled : 0,
+            targetIndex: -1,
+            cx: 0,
+            cy: 0,
+            dx: 0,
+            dy: 0,
+            crosshairX: crosshairX,
+            crosshairY: crosshairY
+        )
+    }
+
+    func encode(into d: inout Data) {
+        d.append(contentsOf: ControlResult.magic)
+        d.append(ControlResult.version)
+        d.append(flags)
+        d.appendLE(UInt16(0))
+        d.appendLE(targetIndex)
+        d.appendLE(cx)
+        d.appendLE(cy)
+        d.appendLE(dx)
+        d.appendLE(dy)
+        d.appendLE(crosshairX)
+        d.appendLE(crosshairY)
+        d.appendLE(UInt32(0))
+    }
+
+    static func decode(_ b: [UInt8], _ o: Int) -> ControlResult? {
+        guard b.count >= o + size else { return nil }
+        guard Array(b[o..<(o + 4)]) == magic, b[o + 4] == version else { return nil }
+        return ControlResult(
+            flags: b[o + 5],
+            targetIndex: readI32(b, o + 8),
+            cx: readF32(b, o + 12),
+            cy: readF32(b, o + 16),
+            dx: readF32(b, o + 20),
+            dy: readF32(b, o + 24),
+            crosshairX: readF32(b, o + 28),
+            crosshairY: readF32(b, o + 32)
+        )
+    }
+}
+
 // MARK: - 响应
 
 struct InferResponse {
@@ -141,9 +257,14 @@ struct InferResponse {
     let tsMs: UInt64
     let inferMs: UInt32
     let detections: [Detection]
+    /// 仅 fmt=5 回包携带；旧格式为 nil，回包字节与旧版完全一致。
+    var control: ControlResult? = nil
 
     func encoded() -> Data {
-        var d = Data(capacity: Proto.responseHeaderSize + detections.count * Proto.detectionSize)
+        let capacity = Proto.responseHeaderSize
+            + detections.count * Proto.detectionSize
+            + (control == nil ? 0 : ControlResult.size)
+        var d = Data(capacity: capacity)
         d.append(contentsOf: Proto.responseMagic)
         d.appendLE(seq)
         d.appendLE(tsMs)
@@ -157,6 +278,9 @@ struct InferResponse {
             d.appendLE(det.score)
             d.appendLE(Float(det.classId))
         }
+        if let control {
+            control.encode(into: &d)
+        }
         return d
     }
 
@@ -169,7 +293,9 @@ struct InferResponse {
         let inferMs = readU32(body, 16)
         let count = Int(readU16(body, 20))
 
-        guard body.count == Proto.responseHeaderSize + count * Proto.detectionSize else { return nil }
+        let base = Proto.responseHeaderSize + count * Proto.detectionSize
+        // 旧格式（无 CTRL）与 fmt=5 格式（带 40 字节 CTRL）都接受。
+        guard body.count == base || body.count == base + ControlResult.size else { return nil }
 
         var dets: [Detection] = []
         dets.reserveCapacity(count)
@@ -186,6 +312,12 @@ struct InferResponse {
                 )
             )
         }
-        return InferResponse(seq: seq, tsMs: ts, inferMs: inferMs, detections: dets)
+
+        var control: ControlResult?
+        if body.count == base + ControlResult.size {
+            guard let decoded = ControlResult.decode(body, base) else { return nil }
+            control = decoded
+        }
+        return InferResponse(seq: seq, tsMs: ts, inferMs: inferMs, detections: dets, control: control)
     }
 }

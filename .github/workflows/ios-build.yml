@@ -1,18 +1,20 @@
-name: iOS Build (unsigned IPA)
+name: CoreSight Build (unsigned IPA + APK)
 
-# 无 Mac 方案：linux 上把原版 ONNX 转成 Core ML（不量化、不改结构），
-# macos-latest 上编译并注入模型，产出未签名的 IPA artifact。
-# 用户本地用现有证书 / Sideloadly / AltStore / Feather 自签安装。
+# iPhone 14 Pro 作为「核视 · 推理端」：TCP 9000 收 320 ROI → ONNX Runtime(Core ML EP) 推理
+# → 类目过滤 → 目标选择 → 回包带 dx/dy 控制结果。
+#
+# 重要：模型不内置进 IPA（77.8MB 会让包体暴涨）。IPA 只含推理引擎，
+# 用户在 App 内「导入模型」选择本地 .onnx，复制到沙盒 Documents/models/current.onnx。
 on:
   push:
     paths:
       - "ios_infer/**"
-      - "tools/**"
+      - "android/**"
       - ".github/workflows/ios-build.yml"
   pull_request:
     paths:
       - "ios_infer/**"
-      - "tools/**"
+      - "android/**"
       - ".github/workflows/ios-build.yml"
   workflow_dispatch:
 
@@ -24,98 +26,13 @@ permissions:
   contents: write
 
 env:
-  GITHUB_TOKEN: ${{ github.token }}
-  MODEL_URL: ${{ secrets.MODEL_URL }}
-  MODEL_NAME: "烨_八宝粥_1113_320x320.onnx"
-  MODEL_RELEASE_TAG: "model-v1"
-  MODEL_ASSET: "_._1113_320x320.onnx"
+  ORT_NUGET_VERSION: "1.31.0"
   IPA_RELEASE_TAG: "ipa-latest"
-  MLPACKAGE_DIR: "ios_infer/Models/Yolo320.mlpackage"
-  MLMODELC_DIR: "ios_infer/Models/Yolo320.mlmodelc"
 
 jobs:
-  # ================================================================ 1) ONNX -> Core ML
-  convert-coreml:
-    name: Convert ONNX -> Core ML
-    runs-on: ubuntu-latest
-    outputs:
-      has_mlpackage: ${{ steps.mark.outputs.ok }}
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-        with:
-          lfs: true
-
-      - name: Resolve ONNX model (GitHub Release / MODEL_URL)
-        id: resolve
-        run: |
-          set +e
-          bash .github/scripts/fetch_model.sh ios_infer/Models
-          rc=$?
-          set -e
-          if ls ios_infer/Models/*.onnx >/dev/null 2>&1; then
-            echo "has_onnx=true" >> "$GITHUB_OUTPUT"
-            ls -lh ios_infer/Models
-          else
-            echo "has_onnx=false" >> "$GITHUB_OUTPUT"
-            echo "::warning::未拿到 .onnx 模型（fetch rc=${rc}）：本次不转换，IPA 只能回空结果"
-          fi
-
-      - name: Setup Python
-        if: steps.resolve.outputs.has_onnx == 'true'
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-
-      - name: Install conversion deps
-        if: steps.resolve.outputs.has_onnx == 'true'
-        run: |
-          python -m pip install --upgrade pip
-          # coremltools 8/9 已移除 ONNX 前端，用 onnxsim>=0.8.1 做 ONNX->MIL 翻译，
-          # 再由 coremltools 后端落盘 .mlpackage
-          python -m pip install -U "onnxsim>=0.8.1" "coremltools>=8,<10" onnx numpy
-
-      - name: Convert ONNX -> .mlpackage (320x320, fp32, no quantize)
-        id: convert
-        continue-on-error: true
-        if: steps.resolve.outputs.has_onnx == 'true'
-        run: |
-          ONNX="$(find ios_infer/Models -maxdepth 1 -type f -name '*.onnx' | sort | head -1)"
-          echo "ONNX=${ONNX}"
-          python tools/convert_onnx_to_coreml.py --onnx "${ONNX}" --out "${MLPACKAGE_DIR}"
-
-      - name: Check conversion output
-        id: mark
-        run: |
-          if [ -d "${MLPACKAGE_DIR}" ]; then
-            echo "ok=true" >> "$GITHUB_OUTPUT"
-            du -sh "${MLPACKAGE_DIR}"
-          else
-            echo "ok=false" >> "$GITHUB_OUTPUT"
-            echo "::warning::Core ML 转换未产出 .mlpackage（可能遇到不支持的算子）。按约束不改模型结构，请查看 convert 步骤日志，并尝试 build-ort job。"
-          fi
-
-      - name: Pack .mlpackage
-        if: steps.mark.outputs.ok == 'true'
-        run: |
-          set -euo pipefail
-          cd ios_infer/Models
-          zip -qry "${GITHUB_WORKSPACE}/yolo320-mlpackage.zip" Yolo320.mlpackage
-          ls -lh "${GITHUB_WORKSPACE}/yolo320-mlpackage.zip"
-
-      - name: Upload .mlpackage artifact
-        if: steps.mark.outputs.ok == 'true'
-        uses: actions/upload-artifact@v4
-        with:
-          name: yolo320-mlpackage
-          path: yolo320-mlpackage.zip
-          if-no-files-found: error
-          retention-days: 30
-
-  # ================================================================ 2) 默认 IPA（Core ML / Echo）
-  build-coreml:
-    name: Core ML unsigned IPA
-    needs: [convert-coreml]
+  # ================================================================ 1) iOS unsigned IPA
+  build-ipa:
+    name: iOS unsigned IPA (ONNX Runtime)
     runs-on: macos-latest
     steps:
       - name: Checkout
@@ -128,142 +45,6 @@ jobs:
           xcodebuild -version
           command -v xcodegen >/dev/null 2>&1 || brew install xcodegen
           xcodegen --version
-
-      - name: Download .mlpackage artifact
-        if: needs.convert-coreml.outputs.has_mlpackage == 'true'
-        uses: actions/download-artifact@v4
-        with:
-          name: yolo320-mlpackage
-          path: incoming
-
-      - name: Unpack + compile model (.mlmodelc)
-        id: model
-        run: |
-          set -uo pipefail
-          if [ -f incoming/yolo320-mlpackage.zip ]; then
-            unzip -q -o incoming/yolo320-mlpackage.zip -d incoming
-          fi
-          if [ -d incoming/Yolo320.mlpackage ]; then
-            mkdir -p ios_infer/Models
-            rm -rf "${MLPACKAGE_DIR}" "${MLMODELC_DIR}"
-            cp -R incoming/Yolo320.mlpackage "${MLPACKAGE_DIR}"
-            if xcrun coremlcompiler compile "${MLPACKAGE_DIR}" ios_infer/Models/; then
-              echo "has_model=true" >> "$GITHUB_OUTPUT"
-              du -sh "${MLMODELC_DIR}"
-            else
-              echo "has_model=false" >> "$GITHUB_OUTPUT"
-              echo "::warning::coremlcompiler 编译失败，本次 IPA 不含模型"
-            fi
-          elif [ -d "${MLMODELC_DIR}" ]; then
-            echo "has_model=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "has_model=false" >> "$GITHUB_OUTPUT"
-            echo "::warning::没有模型，产出空结果 IPA（协议链路仍可验证）"
-          fi
-
-      - name: Pack .mlmodelc (for iPhone sandbox / manual injection)
-        if: steps.model.outputs.has_model == 'true'
-        run: |
-          set -euo pipefail
-          cd ios_infer/Models
-          zip -qry "${GITHUB_WORKSPACE}/Yolo320.mlmodelc.zip" Yolo320.mlmodelc
-          ls -lh "${GITHUB_WORKSPACE}/Yolo320.mlmodelc.zip"
-
-      - name: Upload .mlmodelc artifact
-        if: steps.model.outputs.has_model == 'true'
-        uses: actions/upload-artifact@v4
-        with:
-          name: yolo320-mlmodelc
-          path: Yolo320.mlmodelc.zip
-          if-no-files-found: error
-          retention-days: 30
-
-      - name: Generate Xcode project
-        working-directory: ios_infer
-        run: xcodegen generate --spec project.yml
-
-      - name: Build (unsigned)
-        working-directory: ios_infer
-        run: |
-          set -o pipefail
-          xcodebuild \
-            -project YoloInfer.xcodeproj \
-            -scheme YoloInfer \
-            -configuration Release \
-            -sdk iphoneos \
-            -destination 'generic/platform=iOS' \
-            -derivedDataPath build \
-            CODE_SIGNING_ALLOWED=NO \
-            CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGN_IDENTITY="" \
-            build
-
-      - name: Inject model + Package unsigned IPA
-        working-directory: ios_infer
-        run: |
-          set -euo pipefail
-          APP="$(find build/Build/Products/Release-iphoneos -maxdepth 1 -name '*.app' -print -quit)"
-          if [ -z "${APP}" ]; then echo "找不到 .app 产物"; exit 1; fi
-          echo "APP=${APP}"
-
-          # 模型直接注入 .app 根目录：Bundle.main.urls(forResourcesWithExtension:) 可命中
-          if [ -d Models/Yolo320.mlmodelc ]; then
-            cp -R Models/Yolo320.mlmodelc "${APP}/"
-            echo "已注入模型: ${APP}/Yolo320.mlmodelc"
-          else
-            echo "::warning::IPA 不含模型，只回空结果"
-          fi
-
-          /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "${APP}/Info.plist" || true
-          lipo -info "${APP}/CoreSight" || true
-          ls -la "${APP}"
-
-          rm -rf Payload CoreSight-unsigned.ipa
-          mkdir -p Payload
-          cp -R "${APP}" Payload/
-          zip -qry CoreSight-unsigned.ipa Payload
-          ls -lh CoreSight-unsigned.ipa
-
-      - name: Upload unsigned IPA
-        uses: actions/upload-artifact@v4
-        with:
-          name: CoreSight-unsigned
-          path: ios_infer/CoreSight-unsigned.ipa
-          if-no-files-found: error
-          retention-days: 30
-
-  # ================================================================ 3) ONNX Runtime 备选
-  build-ort:
-    name: ONNX Runtime unsigned IPA (best effort)
-    runs-on: macos-latest
-    # Core ML 转换遇到不支持算子时看这个 job（原版 ONNX 直接加载，不修改结构）。
-    continue-on-error: true
-    env:
-      ORT_NUGET_VERSION: "1.31.0"
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-        with:
-          lfs: true
-
-      - name: Toolchain
-        run: |
-          xcodebuild -version
-          command -v xcodegen >/dev/null 2>&1 || brew install xcodegen
-          xcodegen --version
-
-      - name: Prepare ONNX model (GitHub Release / MODEL_URL)
-        run: |
-          set +e
-          bash .github/scripts/fetch_model.sh ios_infer/Models
-          rc=$?
-          set -e
-          if ls ios_infer/Models/*.onnx >/dev/null 2>&1; then
-            echo "将直接加载原版 ONNX（不转换、不量化）"
-          else
-            echo "::warning::没有拿到 .onnx（fetch rc=${rc}），ORT 版本只回空结果"
-          fi
-          ls -lh ios_infer/Models || true
 
       - name: Install ONNX Runtime iOS xcframework (NuGet)
         run: |
@@ -283,7 +64,6 @@ jobs:
           cp "$WORK/xcf/onnxruntime.xcframework/ios-arm64/onnxruntime.framework/Headers/"*.h \
              ios_infer/Vendor/onnxruntime/include/
           ls -d ios_infer/Vendor/onnxruntime/onnxruntime.xcframework
-          ls ios_infer/Vendor/onnxruntime/include | head -20
 
       - name: Generate project
         working-directory: ios_infer
@@ -305,7 +85,7 @@ jobs:
             CODE_SIGN_IDENTITY="" \
             build
 
-      - name: Inject ONNX + Package unsigned IPA
+      - name: Package unsigned IPA (no bundled model)
         working-directory: ios_infer
         run: |
           set -euo pipefail
@@ -313,27 +93,32 @@ jobs:
           if [ -z "${APP}" ]; then echo "找不到 .app 产物"; exit 1; fi
           echo "APP=${APP}"
 
-          ONNX="$(find Models -maxdepth 1 -type f -name '*.onnx' | sort | head -1 || true)"
-          if [ -n "${ONNX}" ]; then
-            cp "${ONNX}" "${APP}/"
-            echo "已注入 ONNX: ${APP}/$(basename "${ONNX}")"
-          else
-            echo "::warning::IPA 不含 .onnx，只回空结果"
-          fi
+          # 保险：即使 Models/ 下有 .onnx，也绝不打进 IPA
+          rm -rf "${APP}"/*.onnx "${APP}"/Models 2>/dev/null || true
 
-          ls -la "${APP}"
-          rm -rf Payload CoreSight-ORT-unsigned.ipa
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "${APP}/Info.plist" || true
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "${APP}/Info.plist" || true
+          lipo -info "${APP}/CoreSight" || true
+          du -sh "${APP}"
+
+          rm -rf Payload CoreSight-unsigned.ipa
           mkdir -p Payload
           cp -R "${APP}" Payload/
-          zip -qry CoreSight-ORT-unsigned.ipa Payload
-          ls -lh CoreSight-ORT-unsigned.ipa
+          zip -qry CoreSight-unsigned.ipa Payload
+          ls -lh CoreSight-unsigned.ipa
+
+          SIZE_MB=$(du -m CoreSight-unsigned.ipa | cut -f1)
+          echo "IPA 体积: ${SIZE_MB} MB"
+          if [ "${SIZE_MB}" -gt 60 ]; then
+            echo "::warning::IPA 超过 60MB，检查是否误把模型打进包里"
+          fi
 
       - name: Upload unsigned IPA
         uses: actions/upload-artifact@v4
         with:
-          name: CoreSight-ORT-unsigned
-          path: ios_infer/CoreSight-ORT-unsigned.ipa
-          if-no-files-found: warn
+          name: CoreSight-unsigned
+          path: ios_infer/CoreSight-unsigned.ipa
+          if-no-files-found: error
           retention-days: 30
 
       # Actions 产物需要登录鉴权且签名地址会过期，第三方加速站拉不动。
@@ -349,15 +134,58 @@ jobs:
           if ! gh release view "$TAG" >/dev/null 2>&1; then
             gh release create "$TAG" \
               --title "核视 CoreSight IPA（自动构建）" \
-              --notes "main 分支每次构建自动覆盖。文件：CoreSight-ORT-unsigned.ipa"
+              --notes "main 分支每次构建自动覆盖。文件：CoreSight-unsigned.ipa（不含模型，App 内导入）"
           fi
-          gh release upload "$TAG" CoreSight-ORT-unsigned.ipa --clobber
-          echo "公开直链: https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/CoreSight-ORT-unsigned.ipa"
+          gh release upload "$TAG" CoreSight-unsigned.ipa --clobber
+          echo "公开直链: https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/CoreSight-unsigned.ipa"
 
-  # ================================================================ 4) 说明汇总
+  # ================================================================ 2) 平板 APK（本轮不改 Android）
+  build-android:
+    name: Android APK
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install NDK / CMake
+        run: |
+          sdkmanager --install "cmake;3.22.1" "ndk;26.1.10909125" "platforms;android-35" "build-tools;35.0.0"
+
+      - name: Build debug APK
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew --no-daemon assembleDebug
+
+      - name: Collect APK
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          cp android/app/build/outputs/apk/debug/app-debug.apk out/CoreSight-android.apk
+          ls -lh out/CoreSight-android.apk
+          sha256sum out/CoreSight-android.apk
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: CoreSight-android-apk
+          path: out/CoreSight-android.apk
+          if-no-files-found: error
+          retention-days: 30
+
+  # ================================================================ 3) 说明汇总
   summary:
-    name: Signing / model notes
-    needs: [convert-coreml, build-coreml]
+    name: Build notes
+    needs: [build-ipa, build-android]
     runs-on: ubuntu-latest
     if: always()
     steps:
@@ -365,17 +193,26 @@ jobs:
         run: |
           cat >> "$GITHUB_STEP_SUMMARY" <<'EOF'
           ## 产物
-          - `CoreSight-unsigned`：核视 CoreSight（Core ML）IPA；若 ONNX 转换成功会自动注入 `Yolo320.mlmodelc`
-          - `yolo320-mlmodelc`：编译好的 Core ML 模型（可直接放 iPhone 沙盒 Documents）
-          - `CoreSight-ORT-unsigned`：核视 CoreSight（ONNX Runtime 版），直接吃原版 81.6MB ONNX（不改模型结构，含模型时优先用这个）
+          - `CoreSight-unsigned`：核视 · 推理端（ONNX Runtime + Core ML EP）unsigned IPA，**不含模型**
+          - `CoreSight-android-apk`：平板采集端 APK（本轮未改动）
 
-          ## 模型放哪里
-          - **打进 IPA**：`Payload/CoreSight.app/Yolo320.mlmodelc`（Core ML）或 `Payload/CoreSight.app/烨_八宝粥_1113_320x320.onnx`（ORT）
-          - **iPhone 沙盒**：`/var/mobile/Containers/Data/Application/<UUID>/Documents/Yolo320.mlmodelc`，重启 App 生效
-          - 详见 `docs/MODEL_AND_SIGNING.md`
+          ## 端口
+          - iPhone 推理端：**TCP 9000**（收 320×320 JPEG / 回检测框 + 控制结果）
+          - 平板本机坐标广播：UDP 127.0.0.1:10001（Android 侧自行处理）
 
-          ## 自签安装（iPhone 14 Pro / iOS 16+，免费 Apple ID 即可）
+          ## 协议要点
+          - 请求 `fmt=5` = JPEG 输入 + 要求控制结果；回包 = 22 + count*24 + 40 字节 CTRL
+          - 旧客户端 `fmt=1/2/4` 回包格式完全不变
+          - 详见 `docs/PROTOCOL.md`
+
+          ## 模型（不内置）
+          1. 自签安装后打开 App
+          2. 「模型」区点「导入模型」，选本地 `.onnx`
+          3. 复制到沙盒 `Documents/models/current.onnx`，自动重载引擎
+          4. 面板显示文件名 / 大小 / 修改时间，可删除或替换
+
+          ## 自签安装（iPhone 14 Pro / iOS 16+）
           1. 下载 `CoreSight-unsigned.ipa`
-          2. 任选 Sideloadly / AltStore / Feather / ESign 重签安装
+          2. Sideloadly / AltStore / Feather / ESign 重签安装
           3. 首次启动允许「本地网络」权限，保持前台亮屏
           EOF

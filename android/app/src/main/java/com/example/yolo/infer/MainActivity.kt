@@ -7,6 +7,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.os.Build
@@ -15,6 +16,7 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
 import android.text.InputType
+import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.widget.AdapterView
@@ -40,10 +42,22 @@ class MainActivity : Activity() {
         const val PREF = "ios_infer"
         const val KEY_USE = "use_ios_infer"
         const val KEY_LATEST_ONLY = "latest_response_only"
+        const val KEY_UDP_BROADCAST = "udp_broadcast"
+        const val KEY_SHOW_ROI = "show_roi_overlay"
+        const val KEY_HIDE_OVERLAYS = "hide_overlays"
         const val KEY_PAYLOAD_SELECTION = "payload_selection"
         const val KEY_HOST = "host"
         const val KEY_PORT = "port"
         const val MAX_LOGS = 20
+
+        // iOS 风格配色
+        val BG = 0xFFF2F2F7.toInt()
+        val CARD = Color.WHITE
+        val TEXT_PRIMARY = 0xFF1C1C1E.toInt()
+        val TEXT_SECONDARY = 0xFF8E8E93.toInt()
+        val TEXT_GROUP = 0xFF6E6E73.toInt()
+        val BLUE = 0xFF007AFF.toInt()
+        val FILL = 0xFFF2F2F7.toInt()
     }
 
     private val io = Executors.newSingleThreadExecutor()
@@ -71,6 +85,9 @@ class MainActivity : Activity() {
     // 控件
     private lateinit var switchIos: Switch
     private lateinit var switchLatestOnly: Switch
+    private lateinit var switchUdpBroadcast: Switch
+    private lateinit var switchShowRoi: Switch
+    private lateinit var switchHideOverlays: Switch
     private lateinit var spinnerPayload: Spinner
     private lateinit var editHost: EditText
     private lateinit var editPort: EditText
@@ -79,6 +96,7 @@ class MainActivity : Activity() {
     private lateinit var btnInfer: Button
     private lateinit var btnLive: Button
     private lateinit var tvPanel: TextView
+    private lateinit var tvControl: TextView
     private lateinit var tvLog: TextView
     private lateinit var overlay: PreviewOverlayView
     private var pendingLiveStart = false
@@ -93,13 +111,15 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         prefs = getSharedPreferences(PREF, MODE_PRIVATE)
-        buildUi()
-        initState()
+        // 先建客户端：界面初始化会触发开关监听器，避免 lateinit 未初始化。
         client = IosInferClient(
             host = prefs.getString(KEY_HOST, IosInferConfig.DEFAULT_HOST)
                 ?: IosInferConfig.DEFAULT_HOST,
             port = prefs.getInt(KEY_PORT, IosInferConfig.DEFAULT_PORT)
         )
+        buildUi()
+        initState()
+        ControlReceiver.startIfNeeded()
         mainHandler.post(liveRefresh)
     }
 
@@ -119,37 +139,43 @@ class MainActivity : Activity() {
         mainHandler.removeCallbacksAndMessages(null)
     }
 
-    // ------------------------------------------------------------------ UI
+    // ------------------------------------------------------------------ iOS 风格 UI
+
+    private lateinit var content: LinearLayout
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
 
     private fun buildUi() {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(20), dp(16), dp(20))
-            setBackgroundColor(0xFFF5F6F8.toInt())
+            setPadding(dp(18), dp(26), dp(18), dp(30))
+            setBackgroundColor(BG)
         }
+        content = root
 
-        val title = TextView(this).apply {
-            text = "Android 识别端 · iOS 推理模式"
-            textSize = 19f
-            setTextColor(Color.BLACK)
+        root.addView(TextView(this).apply {
+            text = "核视 · 采集端"
+            textSize = 32f
+            setTextColor(TEXT_PRIMARY)
             setTypeface(Typeface.DEFAULT_BOLD)
-        }
-        root.addView(title)
-
-        switchIos = Switch(this).apply {
-            text = "USE_IOS_INFER（默认关）"
-            textSize = 15f
-            setPadding(0, dp(10), 0, dp(4))
-        }
-        root.addView(switchIos)
-
-        switchLatestOnly = Switch(this).apply {
-            text = "仅接受最新请求回包（串行防旧框覆盖）"
+        })
+        root.addView(TextView(this).apply {
+            text = "CoreSight Capture"
             textSize = 14f
-        }
-        root.addView(switchLatestOnly)
+            setTextColor(TEXT_SECONDARY)
+            setPadding(0, dp(2), 0, dp(18))
+        })
+
+        // ---------------------------------------------------- 识别链路
+        val conn = card("识别链路 · TCP ${IosInferConfig.DEFAULT_PORT}")
+
+        switchIos = switchRow(conn, "USE_IOS_INFER", "总开关：关闭后断开 iOS 连接")
+        switchLatestOnly = switchRow(conn, "仅接受最新回包", "串行请求，防止旧框覆盖新框")
+        switchUdpBroadcast = switchRow(
+            conn,
+            "本机 UDP 坐标广播",
+            "${LocalBroadcastProtocol.HOST}:${LocalBroadcastProtocol.PORT}"
+        )
 
         spinnerPayload = Spinner(this).apply {
             adapter = ArrayAdapter(
@@ -157,112 +183,110 @@ class MainActivity : Activity() {
                 android.R.layout.simple_spinner_item,
                 listOf("载荷：自动对比选最快", "JPEG70", "JPEG80", "RGB565", "RGB888")
             ).apply { setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item) }
-        }
-        root.addView(spinnerPayload)
-
-        // IP / 端口
-        val endpointRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            setPadding(0, dp(6), 0, dp(6))
-        }
-        endpointRow.addView(TextView(this).apply {
-            text = "IP"
-            textSize = 14f
-            setPadding(0, 0, dp(8), 0)
-        })
-        editHost = EditText(this).apply {
-            hint = IosInferConfig.DEFAULT_HOST
-            textSize = 14f
-            inputType = InputType.TYPE_CLASS_TEXT
-            setSingleLine(true)
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-        }
-        endpointRow.addView(editHost)
-        endpointRow.addView(TextView(this).apply {
-            text = "端口"
-            textSize = 14f
-            setPadding(dp(10), 0, dp(8), 0)
-        })
-        editPort = EditText(this).apply {
-            hint = IosInferConfig.DEFAULT_PORT.toString()
-            textSize = 14f
-            inputType = InputType.TYPE_CLASS_NUMBER
-            setSingleLine(true)
-            layoutParams = LinearLayout.LayoutParams(dp(76), ViewGroup.LayoutParams.WRAP_CONTENT)
-        }
-        endpointRow.addView(editPort)
-        root.addView(endpointRow)
-
-        // 按钮行
-        val buttonRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            setPadding(0, dp(4), 0, dp(10))
-        }
-        btnEcho = Button(this).apply {
-            text = "Echo 测试"
-            textSize = 13f
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-        }
-        btnPick = Button(this).apply {
-            text = "选图"
-            textSize = 13f
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-        }
-        btnInfer = Button(this).apply {
-            text = "推理"
-            textSize = 13f
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-        }
-        buttonRow.addView(btnEcho)
-        buttonRow.addView(btnPick)
-        buttonRow.addView(btnInfer)
-        root.addView(buttonRow)
-
-        btnLive = Button(this).apply {
-            text = "开始实时采集"
-            textSize = 14f
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
-            )
+            ).apply { topMargin = dp(8) }
         }
-        root.addView(btnLive)
+        conn.addView(spinnerPayload)
 
-        // 面板
-        tvPanel = TextView(this).apply {
+        val endpointRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(10), 0, 0)
+        }
+        endpointRow.addView(smallLabel("IP"))
+        editHost = field(hint = IosInferConfig.DEFAULT_HOST, numeric = false).apply {
+            layoutParams = LinearLayout.LayoutParams(0, dp(42), 1f)
+        }
+        endpointRow.addView(editHost)
+        endpointRow.addView(smallLabel("端口").apply {
+            setPadding(dp(10), 0, dp(8), 0)
+        })
+        editPort = field(hint = IosInferConfig.DEFAULT_PORT.toString(), numeric = true).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(84), dp(42))
+        }
+        endpointRow.addView(editPort)
+        conn.addView(endpointRow)
+
+        val buttonRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dp(10), 0, 0)
+        }
+        btnEcho = secondaryButton("Echo 测试")
+        btnPick = secondaryButton("选图")
+        btnInfer = secondaryButton("推理")
+        listOf(btnEcho, btnPick, btnInfer).forEach { btn ->
+            buttonRow.addView(btn, LinearLayout.LayoutParams(0, dp(44), 1f).apply {
+                marginEnd = dp(6)
+            })
+        }
+        conn.addView(buttonRow)
+
+        // ---------------------------------------------------- 叠加显示
+        val overlays = card("叠加显示")
+        switchShowRoi = switchRow(overlays, "显示 ROI 框与准星", "ROI 框 / 中心准星")
+        switchHideOverlays = switchRow(overlays, "隐藏全部叠加层", "ROI 框 / 准星 / 检测框")
+
+        // ---------------------------------------------------- 实时采集
+        val live = card("实时采集")
+        live.addView(TextView(this).apply {
+            text = "采集屏幕 → 裁 320 ROI → 发 iPhone → 收框 → 映射屏幕坐标"
             textSize = 12f
-            setTextColor(0xFF1B2430.toInt())
-            setTypeface(Typeface.MONOSPACE)
-            setBackgroundColor(Color.WHITE)
-            setPadding(dp(12), dp(12), dp(12), dp(12))
-        }
-        root.addView(tvPanel)
+            setTextColor(TEXT_SECONDARY)
+            setPadding(0, 0, 0, dp(10))
+        })
+        btnLive = primaryButton("开始实时采集")
+        live.addView(btnLive, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        ))
 
-        // 预览 + 画框
+        // ---------------------------------------------------- 控制接收
+        val control = card("键鼠控制接收 · UDP ${ControlProtocol.PORT}")
+        control.addView(TextView(this).apply {
+            text = "接收 iPhone 推理端的 dx/dy 与按键事件。当前只显示与记录，不注入触控。"
+            textSize = 12f
+            setTextColor(TEXT_SECONDARY)
+            setPadding(0, 0, 0, dp(8))
+        })
+        tvControl = panelText()
+        control.addView(tvControl)
+
+        // ---------------------------------------------------- 运行面板
+        val panel = card("运行面板")
+        tvPanel = panelText()
+        panel.addView(tvPanel)
+
+        // ---------------------------------------------------- 画面
+        val preview = card("画面回显")
         overlay = PreviewOverlayView(this).apply {
             setBackgroundColor(0xFFE9ECF1.toInt())
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
-                dp(340)
-            ).apply { topMargin = dp(12) }
+                dp(300)
+            )
         }
-        root.addView(overlay)
+        preview.addView(overlay)
 
-        val hint = TextView(this).apply {
-            text = "Echo 测试不依赖开关：发 1KB 测试包（fmt=3）→ 收 RESP → 校验 seq/ts 并显示 RTT。推理需先打开 USE_IOS_INFER。"
-            textSize = 11f
-            setTextColor(0xFF6B7684.toInt())
-            setPadding(0, dp(6), 0, dp(4))
-        }
-        root.addView(hint)
-
+        // ---------------------------------------------------- 日志
+        val logCard = card("事件日志")
         tvLog = TextView(this).apply {
             textSize = 11f
             setTextColor(0xFF4A5568.toInt())
             setTypeface(Typeface.MONOSPACE)
             setPadding(0, dp(4), 0, 0)
         }
-        root.addView(tvLog)
+        logCard.addView(tvLog)
+
+        val hint = TextView(this).apply {
+            text = "Echo 不依赖开关：发 1KB 测试包（fmt=3）→ 收 RESP → 校验 seq/ts 并显示 RTT。" +
+                "推理需先打开 USE_IOS_INFER。"
+            textSize = 11f
+            setTextColor(TEXT_SECONDARY)
+            setPadding(dp(4), dp(4), dp(4), dp(8))
+        }
+        root.addView(hint)
 
         val scroll = ScrollView(this).apply {
             isFillViewport = true
@@ -270,7 +294,10 @@ class MainActivity : Activity() {
         }
         setContentView(scroll)
 
-        // 事件
+        bindEvents()
+    }
+
+    private fun bindEvents() {
         switchIos.setOnCheckedChangeListener { _, checked ->
             prefs.edit().putBoolean(KEY_USE, checked).apply()
             if (!checked) {
@@ -288,6 +315,21 @@ class MainActivity : Activity() {
             ScreenCaptureService.setLatestOnly(checked)
             refreshUi()
         }
+        switchUdpBroadcast.setOnCheckedChangeListener { _, checked ->
+            prefs.edit().putBoolean(KEY_UDP_BROADCAST, checked).apply()
+            ScreenCaptureService.setUdpBroadcast(checked)
+            refreshUi()
+        }
+        switchShowRoi.setOnCheckedChangeListener { _, checked ->
+            prefs.edit().putBoolean(KEY_SHOW_ROI, checked).apply()
+            ScreenCaptureService.setShowRoiOverlay(checked)
+            refreshUi()
+        }
+        switchHideOverlays.setOnCheckedChangeListener { _, checked ->
+            prefs.edit().putBoolean(KEY_HIDE_OVERLAYS, checked).apply()
+            ScreenCaptureService.setHideOverlays(checked)
+            refreshUi()
+        }
         spinnerPayload.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
             override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
                 prefs.edit().putInt(KEY_PAYLOAD_SELECTION, position).apply()
@@ -302,11 +344,121 @@ class MainActivity : Activity() {
         btnLive.setOnClickListener { toggleLiveCapture() }
     }
 
+    // ------------------------------------------------------------ UI 基础件
+
+    private fun card(title: String): LinearLayout {
+        val group = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(14), dp(16), dp(16))
+            background = GradientDrawable().apply {
+                setColor(CARD)
+                cornerRadius = dp(18).toFloat()
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(14) }
+        }
+        group.addView(TextView(this).apply {
+            text = title
+            textSize = 12f
+            setTextColor(TEXT_GROUP)
+            setPadding(0, 0, 0, dp(4))
+        })
+        content.addView(group)
+        return group
+    }
+
+    private fun switchRow(parent: LinearLayout, title: String, desc: String): Switch {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(8), 0, dp(8))
+        }
+        val labels = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        labels.addView(TextView(this).apply {
+            text = title
+            textSize = 15f
+            setTextColor(TEXT_PRIMARY)
+        })
+        labels.addView(TextView(this).apply {
+            text = desc
+            textSize = 12f
+            setTextColor(TEXT_SECONDARY)
+        })
+        row.addView(labels, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        val sw = Switch(this).apply {
+            setPadding(0, 0, 0, 0)
+        }
+        row.addView(sw, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        ))
+        parent.addView(row)
+        return sw
+    }
+
+    private fun field(hint: String, numeric: Boolean): EditText = EditText(this).apply {
+        this.hint = hint
+        textSize = 14f
+        inputType = if (numeric) InputType.TYPE_CLASS_NUMBER else InputType.TYPE_CLASS_TEXT
+        setSingleLine(true)
+        setTextColor(TEXT_PRIMARY)
+        setHintTextColor(TEXT_SECONDARY)
+        setPadding(dp(10), 0, dp(10), 0)
+        background = GradientDrawable().apply {
+            setColor(FILL)
+            cornerRadius = dp(10).toFloat()
+        }
+    }
+
+    private fun smallLabel(text: String): TextView = TextView(this).apply {
+        this.text = text
+        textSize = 13f
+        setTextColor(TEXT_SECONDARY)
+    }
+
+    private fun panelText(): TextView = TextView(this).apply {
+        textSize = 11f
+        setTextColor(0xFF3A3A3C.toInt())
+        setTypeface(Typeface.MONOSPACE)
+        setPadding(0, dp(4), 0, 0)
+    }
+
+    private fun primaryButton(label: String): Button = Button(this).apply {
+        text = label
+        textSize = 15f
+        isAllCaps = false
+        setTextColor(Color.WHITE)
+        setPadding(0, dp(12), 0, dp(12))
+        background = GradientDrawable().apply {
+            setColor(BLUE)
+            cornerRadius = dp(12).toFloat()
+        }
+    }
+
+    private fun secondaryButton(label: String): Button = Button(this).apply {
+        text = label
+        textSize = 13f
+        isAllCaps = false
+        setTextColor(BLUE)
+        setPadding(0, dp(8), 0, dp(8))
+        background = GradientDrawable().apply {
+            setColor(0xFFEAF2FF.toInt())
+            cornerRadius = dp(10).toFloat()
+        }
+    }
+
+    // ------------------------------------------------------------ 初始值
+
     private fun initState() {
         editHost.setText(prefs.getString(KEY_HOST, IosInferConfig.DEFAULT_HOST))
         editPort.setText(prefs.getInt(KEY_PORT, IosInferConfig.DEFAULT_PORT).toString())
         switchIos.isChecked = prefs.getBoolean(KEY_USE, IosInferConfig.USE_IOS_INFER)
         switchLatestOnly.isChecked = prefs.getBoolean(KEY_LATEST_ONLY, false)
+        switchUdpBroadcast.isChecked = prefs.getBoolean(KEY_UDP_BROADCAST, false)
+        switchShowRoi.isChecked = prefs.getBoolean(KEY_SHOW_ROI, true)
+        switchHideOverlays.isChecked = prefs.getBoolean(KEY_HIDE_OVERLAYS, false)
         spinnerPayload.setSelection(prefs.getInt(KEY_PAYLOAD_SELECTION, 0))
         refreshUi()
         appendLog("就绪：默认地址 ${IosInferConfig.DEFAULT_HOST}:${IosInferConfig.DEFAULT_PORT}（TCP）")
@@ -322,11 +474,26 @@ class MainActivity : Activity() {
         val shownRtt = if (live.running) live.rttMs else lastRttMs
         val shownInfer = if (live.running) live.inferMs else lastInferMs
         val shownBoxes = if (live.running) live.boxes else lastDetCount
+        val control = ControlReceiver.state
+
+        tvControl.text = buildString {
+            append("状态: ").append(control.status).append('\n')
+            append("对端 IP: ").append(control.peer).append('\n')
+            append("接收 fps: ").append(String.format(Locale.US, "%.1f", control.recvFps))
+            append("  |  累计事件: ").append(control.packets).append('\n')
+            append("最近事件: ").append(control.lastEvent?.summary() ?: "-").append('\n')
+            append("序号: ").append(control.lastEvent?.seq ?: "-")
+            append("  |  时间戳: ").append(control.lastEvent?.tsMs ?: "-")
+        }
 
         tvPanel.text = buildString {
             append("iOS 连接状态: ").append(if (live.running) live.status else connState).append('\n')
             append("采集 fps: ").append(String.format(Locale.US, "%.1f", live.captureFps))
             append("  |  发送 fps: ").append(String.format(Locale.US, "%.1f", live.sendFps)).append('\n')
+            append("UDP 发送 fps: ").append(String.format(Locale.US, "%.1f", live.broadcastFps))
+            append("  |  累计包: ").append(live.broadcastPackets).append('\n')
+            append("本机广播: ").append(if (switchUdpBroadcast.isChecked) "开" else "关")
+                .append("  |  ${LocalBroadcastProtocol.HOST}:${LocalBroadcastProtocol.PORT}\n")
             append("iOS RTT: ").append(shownRtt?.let { "$it ms" } ?: "-").append('\n')
             append("iOS infer_ms: ").append(shownInfer?.let { "$it ms" } ?: "-").append('\n')
             append("当前框数: ").append(shownBoxes)
@@ -339,11 +506,6 @@ class MainActivity : Activity() {
                 .append(live.e2eMs?.let { String.format(Locale.US, "%.1f ms", it) } ?: "-").append('\n')
             append("丢帧数: ").append(live.droppedFrames)
             append("  |  旧回包丢弃: ").append(live.staleResponses).append('\n')
-            append("时间戳ms 采集: ").append(live.captureTimestampMs).append('\n')
-            append("发送: ").append(live.sendTimestampMs)
-                .append("  回包: ").append(live.receiveTimestampMs).append('\n')
-            append("画框: ").append(live.drawTimestampMs).append('\n')
-            append("累计: 采 ").append(live.captureFrames).append(" / 发 ").append(live.sentFrames).append('\n')
             append("目标地址: ").append(host).append(':').append(port).append(" (TCP)\n")
             append("USE_IOS_INFER: ").append(if (switchIos.isChecked) "开" else "关")
             append("  |  仅最新回包: ").append(if (switchLatestOnly.isChecked) "开" else "关").append('\n')
@@ -432,6 +594,18 @@ class MainActivity : Activity() {
             putExtra(
                 ScreenCaptureService.EXTRA_PAYLOAD_SELECTION,
                 spinnerPayload.selectedItemPosition
+            )
+            putExtra(
+                ScreenCaptureService.EXTRA_UDP_BROADCAST,
+                switchUdpBroadcast.isChecked
+            )
+            putExtra(
+                ScreenCaptureService.EXTRA_SHOW_ROI,
+                switchShowRoi.isChecked
+            )
+            putExtra(
+                ScreenCaptureService.EXTRA_HIDE_OVERLAYS,
+                switchHideOverlays.isChecked
             )
         }
         try {

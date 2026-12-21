@@ -58,8 +58,8 @@ targets:
         CFBundleDisplayName: 核视
         CFBundleName: CoreSight
         CFBundleIconName: AppIcon
-        CFBundleShortVersionString: "2.0"
-        CFBundleVersion: "2"
+        CFBundleShortVersionString: "3.0"
+        CFBundleVersion: "4"
         LSRequiresIPhoneOS: true
         ITSAppUsesNonExemptEncryption: false
         UILaunchScreen: {}
@@ -67,10 +67,11 @@ targets:
         NSLocalNetworkUsageDescription: 需要本地网络权限：iPhone 作为局域网推理端，接收平板通过热点发来的 320x320 图像并在本机推理。
         NSBonjourServices:
           - "_yolo320._tcp"
+        # 模型不内置进 IPA：允许用户通过「文件」App 直接把 .onnx 放进 Documents/models
+        UIFileSharingEnabled: true
+        LSSupportsOpeningDocumentsInPlace: true
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
-          - UIInterfaceOrientationLandscapeLeft
-          - UIInterfaceOrientationLandscapeRight
         UISupportedInterfaceOrientations~ipad:
           - UIInterfaceOrientationPortrait
           - UIInterfaceOrientationPortraitUpsideDown

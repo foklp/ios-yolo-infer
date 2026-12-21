@@ -23,7 +23,7 @@ object IosInferConfig {
     /** 实时模式读超时：丢当前帧，不重试、不排队。 */
     const val LIVE_READ_TIMEOUT_MS = 1000
     const val MAX_RETRY = 1
-    const val TAG = "IosInfer"
+    const val TAG = "CoreSight"
 }
 
 data class IosEchoResult(val seq: Int, val rttMs: Long, val inferMs: Int)

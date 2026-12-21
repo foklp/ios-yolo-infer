@@ -17,6 +17,22 @@ class LiveDetectionOverlayView(context: Context) : View(context) {
     private var detections: List<IosProtocol.Detection> = emptyList()
     private var drawCallback: ((Long) -> Unit)? = null
 
+    /** 仅控制 ROI 虚线框与中心十字的绘制，不影响检测框与 e2e 回调。 */
+    var showRoiOverlay: Boolean = true
+        set(value) {
+            if (field == value) return
+            field = value
+            postInvalidate()
+        }
+
+    /** 总开关：false 时 ROI 框、准星、检测框全部不画，采集/传输/广播不受影响。 */
+    var showOverlays: Boolean = true
+        set(value) {
+            if (field == value) return
+            field = value
+            postInvalidate()
+        }
+
     private val density = resources.displayMetrics.density
     private val boxPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
@@ -68,21 +84,34 @@ class LiveDetectionOverlayView(context: Context) : View(context) {
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
+        if (!showOverlays) {
+            // 总开关关闭：一个像素都不画，只把 e2e 回调继续跑下去。
+            fireDrawCallback()
+            return
+        }
         if (width <= 0 || height <= 0) return
 
-        val cx = width / 2f
-        val cy = height / 2f
-        val arm = 10f * density
-        canvas.drawLine(cx - arm, cy, cx + arm, cy, crosshairPaint)
-        canvas.drawLine(cx, cy - arm, cx, cy + arm, crosshairPaint)
-
-        val r = roi ?: return
-        if (captureWidth <= 0 || captureHeight <= 0) return
+        val r = roi
+        if (r == null || captureWidth <= 0 || captureHeight <= 0) {
+            if (showRoiOverlay) drawCrosshair(canvas, width / 2f, height / 2f)
+            return
+        }
         val sx = width.toFloat() / captureWidth
         val sy = height.toFloat() / captureHeight
 
-        rect.set(r.left * sx, r.top * sy, (r.left + r.width) * sx, (r.top + r.height) * sy)
-        canvas.drawRect(rect, roiPaint)
+        if (showRoiOverlay) {
+            // 十字画在 ROI 中心锚点，与采集裁剪使用的 ROI 完全一致。
+            drawCrosshair(
+                canvas,
+                (r.left + r.width / 2f) * sx,
+                (r.top + r.height / 2f) * sy
+            )
+            rect.set(
+                r.left * sx, r.top * sy,
+                (r.left + r.width) * sx, (r.top + r.height) * sy
+            )
+            canvas.drawRect(rect, roiPaint)
+        }
 
         for (det in detections) {
             val mapped = r.mapRect(det.x1, det.y1, det.x2, det.y2)
@@ -101,10 +130,18 @@ class LiveDetectionOverlayView(context: Context) : View(context) {
         }
 
         // e2e 以真正执行悬浮层 onDraw 为终点，而不是以收到网络包为终点。
-        val callback = drawCallback
-        if (callback != null) {
-            drawCallback = null
-            callback(System.nanoTime())
-        }
+        fireDrawCallback()
+    }
+
+    private fun fireDrawCallback() {
+        val callback = drawCallback ?: return
+        drawCallback = null
+        callback(System.nanoTime())
+    }
+
+    private fun drawCrosshair(canvas: Canvas, cx: Float, cy: Float) {
+        val arm = 10f * density
+        canvas.drawLine(cx - arm, cy, cx + arm, cy, crosshairPaint)
+        canvas.drawLine(cx, cy - arm, cx, cy + arm, crosshairPaint)
     }
 }

@@ -1,13 +1,25 @@
 # 模型放置与签名安装
 
-## 1. 模型放置路径（源文件）
+## 1. 模型放置路径
 
-App 启动时自动扫描，**不需要改代码**，查找顺序：**Bundle 根目录 → 沙盒 Documents**。
+**模型不再内置进 IPA**（原版 ONNX 77.8MB，会让包体暴涨且每次换模型都要重打包）。
+现在的唯一推荐路径是 App 内导入：
 
-| 构建 | 找什么 | 源文件放哪里 |
-|------|--------|--------------|
-| Core ML（`project.yml`） | `*.mlmodelc` | 由 `Yolo320.mlpackage` 用 `xcrun coremlcompiler compile` 编译得到 |
-| ORT（`project-ort.yml`，当前可用） | `*.onnx` | `ios_infer/Models/_._1113_320x320.onnx` |
+1. 打开 App →「模型」区点「导入模型」
+2. `UIDocumentPicker` 选本地 `.onnx`（也兼容 `.mlmodelc` / `.mlpackage`）
+3. 复制到沙盒 `Documents/models/current.onnx`，记录文件名
+4. 引擎按「导入的模型 → Bundle → Documents 根目录」的顺序查找并自动重载
+5. 面板显示文件名 / 大小 / 修改时间；可删除或替换（替换会先停监听再重建引擎）
+
+也可以开 `UIFileSharingEnabled`（已开）后直接从「文件」App 拖进 `Documents/models/`。
+
+| 构建 | 找什么 | 说明 |
+|------|--------|------|
+| ORT（`project-ort.yml`，当前可用） | `current.onnx` | 用户导入的原版 ONNX，ONNX Runtime + Core ML EP |
+| Core ML（`project.yml`，备选） | `current.mlmodelc` | 由 `Yolo320.mlpackage` 用 `xcrun coremlcompiler compile` 编译得到 |
+
+历史兼容：Bundle 根目录 / `Documents/` 根目录里的 `*.onnx`、`*.mlmodelc` 仍会被兜底加载，
+方便老包升级后继续用。CI 打包前会显式删掉 `*.onnx` 与 `Models/`，保证产物体积。
 
 真实模型信息（来自 ONNX metadata，已核对）：
 
@@ -22,19 +34,17 @@ App 启动时自动扫描，**不需要改代码**，查找顺序：**Bundle 根
   统一做 conf 0.25、NMS 0.45（类别内抑制）——见 `Sources/Protocol/YoloPostprocessor.swift`
 - 硬性约束不变：**不量化、不降分辨率、不改模型结构**
 
-### 1.1 CI 自动下载（GitHub Release）
+### 1.1 取模型文件（可选，本地）
 
-`.github/scripts/fetch_model.sh` 按以下优先级获取模型：
-
-1. `ios_infer/Models/*.onnx` 已存在
-2. Secret `MODEL_URL`（直链）
-3. GitHub Release：tag `model-v1` → 资产 `_._1113_320x320.onnx`
-   （通过 GitHub API 解析资产 URL，自动兼容 `__1113_320x320.onnx` / 中文名等写法）
+CI 已经不再下载/注入模型。需要原版 ONNX 时自己拉一次：
 
 ```bash
-# 本地模拟 CI 下载（需要 token 可读仓库）
+# 优先级：已有 ios_infer/Models/*.onnx -> 环境变量 MODEL_URL -> Release model-v1 资产
 GITHUB_TOKEN=<token> bash .github/scripts/fetch_model.sh ios_infer/Models
 ```
+
+下载到的 `ios_infer/Models/_._1113_320x320.onnx` 通过 AirDrop / 文件 App 传到手机，
+再在 App 内「导入模型」选它即可。
 
 ## 2. ONNX -> Core ML 转换（重要：coremltools 7+ 已移除 ONNX 前端）
 

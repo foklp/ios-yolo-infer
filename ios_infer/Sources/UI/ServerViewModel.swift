@@ -39,6 +39,31 @@ final class ServerViewModel: ObservableObject {
         }
     }
 
+    // MARK: 控制参数（改动即持久化并下一帧生效）
+
+    @Published var control: ControlSettings {
+        didSet {
+            guard !isApplyingControl else { return }
+            ControlEngine.shared.update(control)
+            let applied = ControlEngine.shared.settings
+            if applied != control {
+                isApplyingControl = true
+                control = applied
+                isApplyingControl = false
+            }
+        }
+    }
+
+    /// 最近一帧的控制结果（fmt=5 回包里发出去的内容）。
+    @Published private(set) var controlResult: ControlResult?
+    @Published private(set) var controlFps: Double = 0
+    @Published private(set) var sendFps: Double = 0
+
+    // MARK: 模型
+
+    @Published private(set) var modelInfo: ModelInfo?
+    @Published private(set) var modelNote = ""
+
     // MARK: 类目过滤
 
     @Published private(set) var enabledClasses: Set<Int> = ClassFilterStore.shared.enabledIDs
@@ -68,7 +93,10 @@ final class ServerViewModel: ObservableObject {
     private var tcp: TCPInferServer?
     private var core: InferCore?
     private var wantedRunning = false
+    private var isApplyingControl = false
     private var receiveStamps: [CFAbsoluteTime] = []
+    private var controlStamps: [CFAbsoluteTime] = []
+    private var sendStamps: [CFAbsoluteTime] = []
     private var fpsTimer: Timer?
 
     private static let timeFormatter: DateFormatter = {
@@ -81,6 +109,8 @@ final class ServerViewModel: ObservableObject {
         let defaults = UserDefaults.standard
         showBoxes = defaults.object(forKey: Self.keyShowBoxes) as? Bool ?? true
         showCrosshair = defaults.object(forKey: Self.keyShowCrosshair) as? Bool ?? true
+        control = ControlEngine.shared.settings
+        modelInfo = ModelStore.shared.current()
         startFpsTimer()
     }
 
@@ -94,6 +124,7 @@ final class ServerViewModel: ObservableObject {
         guard !wantedRunning else { return }
         wantedRunning = true
         localIPs = LocalIP.addresses()
+        modelInfo = ModelStore.shared.current()
 
         // 停止/恢复监听不销毁 InferCore：ORT Session 与 Core ML EP 只初始化一次。
         if core != nil {
@@ -113,6 +144,9 @@ final class ServerViewModel: ObservableObject {
             let loadedCore = InferCore(engine: result.engine)
             loadedCore.onPreview = { [weak self] pixelBuffer, detections in
                 self?.publishPreview(pixelBuffer, detections: detections)
+            }
+            loadedCore.onControl = { [weak self] result in
+                self?.publishControl(result)
             }
 
             DispatchQueue.main.async {
@@ -154,6 +188,97 @@ final class ServerViewModel: ObservableObject {
         launchServer()
     }
 
+    // MARK: - 模型管理
+
+    /// 运行中替换模型：先安全停止监听/推理，再重新加载引擎。
+    func reloadModel() {
+        let wasRunning = wantedRunning
+        wantedRunning = false
+        stopServer()
+        isListening = false
+        core = nil
+        engineName = "未加载"
+        engineDetail = ""
+        controlResult = nil
+        modelInfo = ModelStore.shared.current()
+        statusText = "重载模型…"
+        append("重载模型（先停监听，再重建引擎）")
+        if wasRunning {
+            start()
+        } else {
+            statusText = modelInfo == nil ? "未导入模型" : "模型已就绪，等待启动"
+        }
+    }
+
+    func importModel(from url: URL) {
+        do {
+            let info = try ModelStore.shared.importModel(from: url)
+            modelInfo = info
+            modelNote = ""
+            append("已导入模型 \(info.fileName) · \(info.sizeText)")
+            reloadModel()
+        } catch {
+            modelNote = error.localizedDescription
+            append("❌ 导入模型失败: \(error.localizedDescription)")
+        }
+    }
+
+    func deleteModel() {
+        do {
+            try ModelStore.shared.deleteCurrent()
+            modelInfo = nil
+            modelNote = "已删除，导入新模型后才能推理"
+            append("已删除当前模型")
+            reloadModel()
+        } catch {
+            modelNote = error.localizedDescription
+            append("❌ 删除模型失败: \(error.localizedDescription)")
+        }
+    }
+
+    // MARK: - 控制参数导入导出
+
+    func exportControlURL() -> URL? {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("coresight-control.json")
+        do {
+            try ControlEngine.shared.exportJSON().write(to: url, options: .atomic)
+            return url
+        } catch {
+            append("❌ 导出参数失败: \(error.localizedDescription)")
+            return nil
+        }
+    }
+
+    func importControlJSON(from url: URL) {
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        do {
+            let data = try Data(contentsOf: url)
+            let applied = try ControlEngine.shared.importJSON(data)
+            isApplyingControl = true
+            control = applied
+            isApplyingControl = false
+            append("已导入控制参数 JSON")
+        } catch {
+            append("❌ 参数导入失败: \(error.localizedDescription)")
+        }
+    }
+
+    func resetControlDefaults() {
+        let applied = ControlEngine.shared.resetToDefaults()
+        isApplyingControl = true
+        control = applied
+        isApplyingControl = false
+        append("控制参数已恢复默认")
+    }
+
+    /// 手动测试：开一个短窗口，让下一两个回包带上当前算出的位移。
+    func manualPulse() {
+        ControlEngine.shared.manualPulse()
+        append("手动脉冲：已打开 120ms 位移窗口")
+    }
+
     // MARK: - 服务
 
     private func launchServer() {
@@ -179,6 +304,11 @@ final class ServerViewModel: ObservableObject {
         frameHeight = 0
         receiveStamps.removeAll()
         receiveFps = 0
+        controlStamps.removeAll()
+        sendStamps.removeAll()
+        controlFps = 0
+        sendFps = 0
+        controlResult = nil
     }
 
     func resetStats() {
@@ -205,12 +335,30 @@ final class ServerViewModel: ObservableObject {
         }
     }
 
+    private func publishControl(_ result: ControlResult) {
+        let now = CFAbsoluteTimeGetCurrent()
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.controlResult = result
+            self.controlStamps.append(now)
+            if result.hasDisplacement {
+                self.sendStamps.append(now)
+            }
+            if self.controlStamps.count > 600 { self.controlStamps.removeFirst(self.controlStamps.count - 600) }
+            if self.sendStamps.count > 600 { self.sendStamps.removeFirst(self.sendStamps.count - 600) }
+        }
+    }
+
     private func startFpsTimer() {
         let timer = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in
             guard let self else { return }
             let now = CFAbsoluteTimeGetCurrent()
             self.receiveStamps.removeAll { now - $0 > 1.0 }
+            self.controlStamps.removeAll { now - $0 > 1.0 }
+            self.sendStamps.removeAll { now - $0 > 1.0 }
             self.receiveFps = Double(self.receiveStamps.count)
+            self.controlFps = Double(self.controlStamps.count)
+            self.sendFps = Double(self.sendStamps.count)
         }
         RunLoop.main.add(timer, forMode: .common)
         fpsTimer = timer
