@@ -60,6 +60,12 @@ final class ModelStore {
         documentsDirectory.appendingPathComponent("models", isDirectory: true)
     }
 
+    /// 保证 `Documents/models` 存在：开了文件共享后，「文件」App 里能直接看到这个目录，
+    /// 用户可以绕过文件选择器，把 .onnx 拖进来后再启动。
+    func ensureDirectory() {
+        try? fm.createDirectory(at: modelsDirectory, withIntermediateDirectories: true)
+    }
+
     /// 当前生效的模型文件（不存在则返回 nil）。
     var currentURL: URL? {
         if let name = defaults.string(forKey: keyCurrent) {

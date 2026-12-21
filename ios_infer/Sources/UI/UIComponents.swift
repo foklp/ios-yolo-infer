@@ -229,12 +229,17 @@ struct CSToggleRow: View {
 // MARK: - 系统面板
 
 /// UIDocumentPicker：选择本地 .onnx / .mlmodelc / .json。
+///
+/// `asCopy = true` 时系统会把文件复制到 App 的临时目录再回调，
+/// 这样 `.onnx` 这种系统没注册 UTI 的类型、iCloud 里未下载的文件、第三方网盘的文件
+/// 都能稳定拿到本地可读 URL（不依赖 security-scoped 授权）。
 struct DocumentPicker: UIViewControllerRepresentable {
     let types: [UTType]
+    var asCopy = true
     let onPick: (URL) -> Void
 
     func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
-        let picker = UIDocumentPickerViewController(forOpeningContentTypes: types, asCopy: false)
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: types, asCopy: asCopy)
         picker.allowsMultipleSelection = false
         picker.shouldShowFileExtensions = true
         picker.delegate = context.coordinator

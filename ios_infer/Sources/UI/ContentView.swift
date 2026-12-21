@@ -30,12 +30,13 @@ struct ContentView: View {
         .background(CSPalette.background.ignoresSafeArea())
         .preferredColorScheme(.dark)
         .sheet(isPresented: $showModelPicker) {
-            DocumentPicker(types: [.data]) { url in
+            // .item 才能覆盖 .onnx 这种系统未注册 UTI 的文件
+            DocumentPicker(types: [.item]) { url in
                 vm.importModel(from: url)
             }
         }
         .sheet(isPresented: $showJSONPicker) {
-            DocumentPicker(types: [.json]) { url in
+            DocumentPicker(types: [.item]) { url in
                 vm.importControlJSON(from: url)
             }
         }
@@ -417,6 +418,15 @@ struct ContentView: View {
                         .foregroundStyle(CSPalette.warning)
                 }
 
+                if vm.isImportingModel {
+                    HStack(spacing: 8) {
+                        ProgressView().scaleEffect(0.8)
+                        Text("正在复制模型到沙盒…")
+                            .font(.system(size: 12))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
                 HStack(spacing: 10) {
                     Button {
                         showModelPicker = true
@@ -429,6 +439,7 @@ struct ContentView: View {
                     .buttonStyle(.borderedProminent)
                     .tint(CSPalette.accent)
                     .foregroundStyle(.black)
+                    .disabled(vm.isImportingModel)
 
                     Button {
                         vm.deleteModel()
@@ -440,16 +451,20 @@ struct ContentView: View {
                     }
                     .buttonStyle(.bordered)
                     .tint(Color(red: 0.92, green: 0.33, blue: 0.33))
-                    .disabled(vm.modelInfo == nil)
+                    .disabled(vm.modelInfo == nil || vm.isImportingModel)
                 }
 
                 if !vm.modelNote.isEmpty {
                     Text(vm.modelNote)
-                        .font(.system(size: 10))
+                        .font(.system(size: 11))
                         .foregroundStyle(CSPalette.warning)
                         .fixedSize(horizontal: false, vertical: true)
                 }
 
+                Text("选不到文件时：先在「文件」App 里把 .onnx 存到「我的 iPhone」本地目录再选。")
+                    .font(.system(size: 10))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
                 Text("保存位置：Documents/models/current.onnx。运行中替换会先停监听、再重建推理引擎。")
                     .font(.system(size: 10))
                     .foregroundStyle(.secondary)

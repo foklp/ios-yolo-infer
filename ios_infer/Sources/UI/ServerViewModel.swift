@@ -63,6 +63,7 @@ final class ServerViewModel: ObservableObject {
 
     @Published private(set) var modelInfo: ModelInfo?
     @Published private(set) var modelNote = ""
+    @Published private(set) var isImportingModel = false
 
     // MARK: 类目过滤
 
@@ -110,6 +111,7 @@ final class ServerViewModel: ObservableObject {
         showBoxes = defaults.object(forKey: Self.keyShowBoxes) as? Bool ?? true
         showCrosshair = defaults.object(forKey: Self.keyShowCrosshair) as? Bool ?? true
         control = ControlEngine.shared.settings
+        ModelStore.shared.ensureDirectory()
         modelInfo = ModelStore.shared.current()
         startFpsTimer()
     }
@@ -211,15 +213,31 @@ final class ServerViewModel: ObservableObject {
     }
 
     func importModel(from url: URL) {
-        do {
-            let info = try ModelStore.shared.importModel(from: url)
-            modelInfo = info
-            modelNote = ""
-            append("已导入模型 \(info.fileName) · \(info.sizeText)")
-            reloadModel()
-        } catch {
-            modelNote = error.localizedDescription
-            append("❌ 导入模型失败: \(error.localizedDescription)")
+        guard !isImportingModel else { return }
+        isImportingModel = true
+        modelNote = "正在导入 \(url.lastPathComponent)…"
+        append("开始导入模型 \(url.lastPathComponent)")
+
+        // 80MB 的模型复制放后台，避免主线程卡住看起来像"没反应"。
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            do {
+                let info = try ModelStore.shared.importModel(from: url)
+                DispatchQueue.main.async {
+                    guard let self else { return }
+                    self.isImportingModel = false
+                    self.modelInfo = info
+                    self.modelNote = ""
+                    self.append("已导入模型 \(info.fileName) · \(info.sizeText)")
+                    self.reloadModel()
+                }
+            } catch {
+                DispatchQueue.main.async {
+                    guard let self else { return }
+                    self.isImportingModel = false
+                    self.modelNote = "导入失败: \(error.localizedDescription)"
+                    self.append("❌ 导入模型失败: \(error.localizedDescription)")
+                }
+            }
         }
     }
 
