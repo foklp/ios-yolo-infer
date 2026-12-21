@@ -16,19 +16,18 @@ final class ControlEngine {
 
     private var settingsValue: ControlSettings
 
-    /// 平滑状态：上一帧实际计算出的位移（未四舍五入）。
+    private static let referencePx: Double = 160
+
+    /// 平滑状态：上一帧限幅、平滑后的位移。
     private var smoothed = (x: 0.0, y: 0.0)
-    /// 上一帧被选中的目标中心，用于预测补偿。
-    private var lastCenter: (x: Double, y: Double, t: TimeInterval)?
-    /// 最近一次成功选出目标的时刻，超过 timeoutMs 没目标就清锁定状态。
-    private var lastTargetTime: TimeInterval = 0
+    /// 只保留上一帧当前目标的中心，预测时还必须匹配目标 index。
+    private var lastCenter: (index: Int, x: Double, y: Double)?
 
-    /// 锁定保持状态。
-    private var lockedCenter: (x: Double, y: Double)?
-    private var lockedClass: Int?
-    private var lockedSeen: TimeInterval = 0
+    /// 最近邻锁定状态；lastSwitchMs 只在换目标时更新。
+    private var lockedIndex: Int?
+    private var lastSwitchMs: Double = 0
 
-    private var manualUntil: TimeInterval = 0
+    private var manualUntilMs: Double = 0
 
     init() {
         settingsValue = Self.loadSettings(defaults: defaults, key: storageKey)
@@ -57,7 +56,8 @@ final class ControlEngine {
             || clean.aimPart != old.aimPart
             || clean.crosshairX != old.crosshairX
             || clean.crosshairY != old.crosshairY
-            || clean.controlEnabled != old.controlEnabled {
+            || clean.controlEnabled != old.controlEnabled
+            || clean.lockEnabled != old.lockEnabled {
             resetInternalState()
         }
         lock.unlock()
@@ -73,34 +73,36 @@ final class ControlEngine {
     /// 手动测试：开一个短窗口，让接下来的回包带上当前算出的位移。
     func manualPulse() {
         lock.lock()
-        manualUntil = Date().timeIntervalSinceReferenceDate + Self.manualWindowMs / 1000
+        manualUntilMs = Date().timeIntervalSinceReferenceDate * 1000 + Self.manualWindowMs
         lock.unlock()
     }
 
     private func resetInternalState() {
         smoothed = (0, 0)
         lastCenter = nil
-        lastTargetTime = 0
-        lockedCenter = nil
-        lockedClass = nil
-        lockedSeen = 0
+        lockedIndex = nil
+        lastSwitchMs = 0
     }
 
     // MARK: - 计算
 
-    /// 选出目标并算出准星到目标的位移。无目标/控制关闭时返回全 0 的安全结果。
+    /// 每帧选出目标并计算控制位移；无目标或发送窗口关闭时 dx/dy 为 0。
     func evaluate(detections: [Detection]) -> ControlResult {
-        let now = Date().timeIntervalSinceReferenceDate
+        evaluate(
+            detections: detections,
+            nowMs: Date().timeIntervalSinceReferenceDate * 1000
+        )
+    }
 
+    /// 独立传入毫秒时间，保证选目标、锁定保持和预测都使用同一帧的 now。
+    func evaluate(detections: [Detection], nowMs: Double) -> ControlResult {
         lock.lock()
         let s = settingsValue
         let prevSmoothed = smoothed
         let prevCenter = lastCenter
-        let prevLockedCenter = lockedCenter
-        let prevLockedClass = lockedClass
-        let prevLockedSeen = lockedSeen
-        let prevTargetTime = lastTargetTime
-        let manualActive = now < manualUntil
+        let prevLockedIndex = lockedIndex
+        let prevLastSwitchMs = lastSwitchMs
+        let manualActive = nowMs < manualUntilMs
         lock.unlock()
 
         let crossX = s.crosshairX
@@ -110,144 +112,98 @@ final class ControlEngine {
             crosshairY: Float(crossY),
             controlEnabled: s.controlEnabled
         )
+        let enabledClasses = s.classFilterEnabled ? ClassFilterStore.shared.enabledIDs : nil
+        let candidates = self.candidates(detections, settings: s, enabledClasses: enabledClasses)
+        guard !candidates.isEmpty else { return idle }
 
-        // 目标消失超过超时阈值：锁定与平滑全部作废，避免重新出现时"瞬移"。
-        var targetExpired = false
-        if prevTargetTime > 0, (now - prevTargetTime) * 1000 > Double(s.timeoutMs) {
-            targetExpired = true
-        }
-
-        let candidates = self.candidates(detections, settings: s)
-        guard !candidates.isEmpty else {
-            lock.lock()
-            resetInternalState()
-            lock.unlock()
-            return idle
-        }
-
-        // 1) 选目标
+        // 1) 选目标。最近邻锁定严格按回包 detections 中的 index 保持。
         var picked: Candidate?
-        var keptLock = false
-
-        if s.targetMode == .nearestNeighborLock,
-           s.lockEnabled,
-           !targetExpired,
-           let lockCenter = prevLockedCenter,
-           let lockClass = prevLockedClass,
-           (now - prevLockedSeen) * 1000 <= Double(s.lockHoldMs),
-           let held = nearest(candidates, toX: lockCenter.x, y: lockCenter.y, classId: lockClass),
-           distance(held, x: lockCenter.x, y: lockCenter.y) <= s.maxSwitchDistancePx {
-            // 保持锁定：同一类目、离上一帧中心不超过最大切换距离。
-            picked = held
-            keptLock = true
-        } else {
-            switch s.targetMode {
-            case .nearestCrosshair, .nearestNeighborLock:
-                picked = nearest(candidates, toX: crossX, y: crossY, classId: nil)
-            case .highestConfidence:
-                picked = candidates.max { $0.det.score < $1.det.score }
+        var nextLockedIndex = prevLockedIndex
+        var nextLastSwitchMs = prevLastSwitchMs
+        switch s.targetMode {
+        case .nearestCrosshair:
+            picked = nearest(candidates, toX: crossX, y: crossY)
+        case .highestConfidence:
+            picked = candidates.max { $0.det.score < $1.det.score }
+        case .nearestNeighborLock:
+            if s.lockEnabled,
+               let index = prevLockedIndex,
+               nowMs - prevLastSwitchMs < Double(s.lockHoldMs),
+               let held = candidates.first(where: { $0.index == index }),
+               distance(held, x: crossX, y: crossY) < s.maxSwitchDistancePx {
+                picked = held
+            } else {
+                picked = nearest(candidates, toX: crossX, y: crossY)
+            }
+            if let target = picked, nextLockedIndex != target.index {
+                nextLockedIndex = target.index
+                nextLastSwitchMs = nowMs
             }
         }
+        guard let target = picked else { return idle }
 
-        guard let target = picked else {
-            lock.lock()
-            resetInternalState()
-            lock.unlock()
-            return idle
-        }
-
-        // 2) 锁定状态维护
-        var isLocked = keptLock
-        var nextLockedCenter = prevLockedCenter
-        var nextLockedClass = prevLockedClass
-        var nextLockedSeen = prevLockedSeen
-        if s.targetMode == .nearestNeighborLock, s.lockEnabled {
-            if !keptLock {
-                nextLockedCenter = (target.cx, target.cy)
-                nextLockedClass = target.det.classId
-                isLocked = true
-            }
-            nextLockedSeen = now
-        } else {
-            nextLockedCenter = nil
-            nextLockedClass = nil
-        }
-
-        // 3) 误差（准星 - 目标中心）
-        var ex = crossX - target.cx
-        var ey = crossY - target.cy
-
-        // 4) 预测补偿（默认关闭）
+        // 2) 目标中心与同 index 的帧间预测。
+        var px = target.cx
+        var py = target.cy
         var usedPrediction = false
-        if s.predictionEnabled, let prev = prevCenter {
-            let dt = now - prev.t
-            if dt > 0.002, dt < 0.3 {
-                let lead = s.predictionGain * 0.05 // 50ms 前瞻
-                ex += (target.cx - prev.x) / dt * lead
-                ey += (target.cy - prev.y) / dt * lead
-                usedPrediction = true
-            }
+        if s.predictionEnabled,
+           let prev = prevCenter,
+           prev.index == target.index {
+            px += (target.cx - prev.x) * s.predictionGain
+            py += (target.cy - prev.y) * s.predictionGain
+            usedPrediction = true
         }
 
-        // 5) 死区
+        // 3) 误差（目标点 - 准星）与逐轴死区。
+        var ex = px - crossX
+        var ey = py - crossY
         if abs(ex) < s.deadzonePx { ex = 0 }
         if abs(ey) < s.deadzonePx { ey = 0 }
 
-        // 6) 加速度曲线 + 比例系数
-        let half = Double(InputSizeStore.shared.value) / 2
-        func shaped(_ v: Double) -> Double {
-            guard v != 0 else { return 0 }
-            let ratio = min(abs(v) / half, 1)
-            let magnitude = pow(ratio, s.accelExponent) * half
-            return v < 0 ? -magnitude : magnitude
-        }
-        var stepX = shaped(ex) * s.kp
-        var stepY = shaped(ey) * s.kp
-
-        // 7) 单帧限幅
-        stepX = min(max(stepX, -s.maxStepPx), s.maxStepPx)
-        stepY = min(max(stepY, -s.maxStepPx), s.maxStepPx)
-
-        // 8) 平滑/阻尼
-        var nextSmoothedX = prevSmoothed.x
-        var nextSmoothedY = prevSmoothed.y
-        if stepX == 0, stepY == 0 {
-            nextSmoothedX = 0
-            nextSmoothedY = 0
-        } else {
-            let alpha = 1 - s.smoothing
-            nextSmoothedX = prevSmoothed.x * s.smoothing + stepX * alpha
-            nextSmoothedY = prevSmoothed.y * s.smoothing + stepY * alpha
-            // 四舍五入到 0.1 像素，避免浮点噪声让 Android 端白跑一次触摸。
-            stepX = (nextSmoothedX * 10).rounded() / 10
-            stepY = (nextSmoothedY * 10).rounded() / 10
+        // 4) 归一化加速度曲线 + P 控制；gamma = 1 时严格退化为 kp * e。
+        func shaped(_ e: Double) -> Double {
+            guard e != 0 else { return 0 }
+            let magnitude = pow(abs(e), s.accelExponent)
+                / pow(Self.referencePx, s.accelExponent - 1)
+                * s.kp
+            return e < 0 ? -magnitude : magnitude
         }
 
-        // 9) 发送窗口：总开关 + （连续发送 或 手动脉冲）
+        // 5) 逐轴限幅，6) 平滑/阻尼；不额外取整，保留协议 f32 精度。
+        let limitedX = min(max(shaped(ex), -s.maxStepPx), s.maxStepPx)
+        let limitedY = min(max(shaped(ey), -s.maxStepPx), s.maxStepPx)
+        let alpha = 1 - s.smoothing
+        let stepX = prevSmoothed.x * s.smoothing + limitedX * alpha
+        let stepY = prevSmoothed.y * s.smoothing + limitedY * alpha
+
+        // 连续发送关闭时，仅手动测试窗口允许本包携带非零位移。
         let windowOpen = s.controlEnabled && (s.continuousSend || manualActive)
-        var outX = stepX
-        var outY = stepY
-        if !windowOpen || targetExpired {
-            outX = 0
-            outY = 0
-        }
+        let outX = windowOpen ? stepX : 0
+        let outY = windowOpen ? stepY : 0
 
-        // 10) 状态落盘
         lock.lock()
-        lastCenter = (target.cx, target.cy, now)
-        lastTargetTime = now
-        smoothed = (nextSmoothedX, nextSmoothedY)
-        lockedCenter = nextLockedCenter
-        lockedClass = nextLockedClass
-        lockedSeen = nextLockedSeen
+        lastCenter = (target.index, target.cx, target.cy)
+        smoothed = (stepX, stepY)
+        if s.targetMode == .nearestNeighborLock {
+            lockedIndex = nextLockedIndex
+            lastSwitchMs = nextLastSwitchMs
+        } else {
+            lockedIndex = nil
+            lastSwitchMs = 0
+        }
         lock.unlock()
 
+        // 总开关关闭时保留目标信息便于上屏，但 flags 必须全部清零。
         var flags: UInt8 = 0
-        if s.controlEnabled { flags |= ControlResult.Flag.controlEnabled }
-        flags |= ControlResult.Flag.hasTarget
-        if usedPrediction { flags |= ControlResult.Flag.prediction }
-        if isLocked { flags |= ControlResult.Flag.locked }
-        if outX != 0 || outY != 0 { flags |= ControlResult.Flag.displacement }
+        if s.controlEnabled {
+            flags |= ControlResult.Flag.controlEnabled
+            flags |= ControlResult.Flag.hasTarget
+            if usedPrediction { flags |= ControlResult.Flag.prediction }
+            if s.targetMode == .nearestNeighborLock, s.lockEnabled {
+                flags |= ControlResult.Flag.locked
+            }
+            if outX != 0 || outY != 0 { flags |= ControlResult.Flag.displacement }
+        }
 
         return ControlResult(
             flags: flags,
@@ -270,15 +226,18 @@ final class ControlEngine {
         let cy: Double
     }
 
-    private func candidates(_ detections: [Detection], settings s: ControlSettings) -> [Candidate] {
+    private func candidates(
+        _ detections: [Detection],
+        settings s: ControlSettings,
+        enabledClasses: Set<Int>?
+    ) -> [Candidate] {
         let minScore = Float(s.minConfidence)
-        let allowed = s.aimPart.allowedClassIDs
-        var out: [Candidate] = []
-        out.reserveCapacity(detections.count)
+        var filtered: [Candidate] = []
+        filtered.reserveCapacity(detections.count)
         for (i, det) in detections.enumerated() {
-            guard det.score >= minScore else { continue }
-            if let allowed, !allowed.contains(det.classId) { continue }
-            out.append(
+            if let enabledClasses, !enabledClasses.contains(det.classId) { continue }
+            guard det.score >= minScore, det.width >= 8, det.height >= 8 else { continue }
+            filtered.append(
                 Candidate(
                     index: i,
                     det: det,
@@ -287,14 +246,22 @@ final class ControlEngine {
                 )
             )
         }
-        return out
+
+        switch s.aimPart {
+        case .head:
+            return filtered.filter { $0.det.classId == 1 }
+        case .body:
+            return filtered.filter { $0.det.classId == 0 }
+        case .both:
+            let heads = filtered.filter { $0.det.classId == 1 }
+            return heads.isEmpty ? filtered.filter { $0.det.classId == 0 } : heads
+        }
     }
 
-    private func nearest(_ list: [Candidate], toX x: Double, y: Double, classId: Int?) -> Candidate? {
+    private func nearest(_ list: [Candidate], toX x: Double, y: Double) -> Candidate? {
         var best: Candidate?
         var bestDistance = Double.greatestFiniteMagnitude
         for c in list {
-            if let classId, c.det.classId != classId { continue }
             let d = distance(c, x: x, y: y)
             if d < bestDistance {
                 bestDistance = d

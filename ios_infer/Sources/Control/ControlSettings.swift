@@ -35,16 +35,6 @@ enum AimPart: String, Codable, CaseIterable, Identifiable {
         case .both: return "头+身"
         }
     }
-
-    /// 只锁头/只锁身时对 class_id 的硬性限制；`.both` 不再额外限制，
-    /// 由类目过滤决定哪些类目可选（默认只有 0 身、1 头被勾选）。
-    var allowedClassIDs: Set<Int>? {
-        switch self {
-        case .head: return [1]
-        case .body: return [0]
-        case .both: return nil
-        }
-    }
 }
 
 /// 控制参数。全部持久化、运行中修改立即生效（下一帧就按新参数算）。
@@ -81,7 +71,7 @@ struct ControlSettings: Codable, Equatable {
     var accelExponent: Double = 1.0
     /// 最低置信度：低于该值的框不参与选目标（不影响回包里的框）。
     var minConfidence: Double = 0.35
-    /// 控制超时阈值（毫秒）：两帧间隔超过该值视为断流，位移归零。
+    /// 控制超时阈值（毫秒）：由安卓执行端判断，iOS 不用它清零本帧位移。
     var timeoutMs: Int = 150
     /// 预测补偿系数。
     var predictionGain: Double = 0.4

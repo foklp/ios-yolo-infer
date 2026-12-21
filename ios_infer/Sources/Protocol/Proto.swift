@@ -164,15 +164,15 @@ struct InferRequest {
 /// 偏移 8  4  i32 targetIndex：目标在 detections 里的下标，-1 表示无目标
 /// 偏移 12 4  f32 cx       目标中心 X（320 空间）
 /// 偏移 16 4  f32 cy       目标中心 Y
-/// 偏移 20 4  f32 dx       crosshairX - cx，经死区/曲线/kp/限幅/平滑处理后的位移
-/// 偏移 24 4  f32 dy       crosshairY - cy
+/// 偏移 20 4  f32 dx       目标点 X - crosshairX，经死区/曲线/kp/限幅/平滑处理后的位移
+/// 偏移 24 4  f32 dy       目标点 Y - crosshairY
 /// 偏移 28 4  f32 crosshairX
 /// 偏移 32 4  f32 crosshairY
 /// 偏移 36 4  保留（0）
 /// ```
 ///
 /// 目标框原始坐标（x1/y1/x2/y2/class_id/conf）直接用 `targetIndex` 去 detections 里取，
-/// 控制关闭时本块仍然存在，但 `flags` 无 bit0/bit4，`dx = dy = 0`。
+/// 控制关闭时本块仍然存在，但 `flags = 0`、`dx = dy = 0`。
 struct ControlResult {
     var flags: UInt8
     var targetIndex: Int32
@@ -206,7 +206,7 @@ struct ControlResult {
     var isLocked: Bool { flags & Flag.locked != 0 }
     var hasDisplacement: Bool { flags & Flag.displacement != 0 }
 
-    /// 无目标 / 控制关闭时使用。
+    /// 无候选或无目标时使用。
     static func idle(crosshairX: Float, crosshairY: Float, controlEnabled: Bool) -> ControlResult {
         ControlResult(
             flags: controlEnabled ? Flag.controlEnabled : 0,
