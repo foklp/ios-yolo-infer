@@ -466,7 +466,11 @@ struct ContentView: View {
                 CSInfoRow(label: "当前目标", value: targetText)
                 CSInfoRow(label: "目标中心", value: centerText)
                 CSInfoRow(label: "dx / dy", value: deltaText)
-                CSInfoRow(label: "实际发送", value: sendText, tint: vm.controlResult?.hasDisplacement == true ? CSPalette.accent : .primary)
+                CSInfoRow(
+                    label: "实际发送",
+                    value: sendText,
+                    tint: vm.controlResult?.hasDisplacement == true ? CSPalette.accent : Color.primary
+                )
                 CSInfoRow(label: "控制 fps", value: String(format: "%.0f", vm.controlFps))
                 CSInfoRow(label: "发送 fps", value: String(format: "%.0f", vm.sendFps))
 

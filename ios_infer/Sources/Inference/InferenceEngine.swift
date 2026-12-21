@@ -35,7 +35,8 @@ enum InferenceSetup {
 
     static func make(inputSize: Int = Proto.inputSize, numClasses: Int = ClassCatalog.count) -> Result {
         var notes: [String] = []
-        let imported = ModelStore.shared.current()
+        // 用户导入的模型（Documents/models/current.*），没有则为 nil。
+        let imported = ModelStore.shared.current()?.url
 
         #if ORT_AVAILABLE
         if let url = onnxURL(preferred: imported) {
