@@ -262,7 +262,7 @@ final class TargetTracker {
     /// 丢 3 帧内保留轨迹（coast 用预测位置），第 4 帧删除。
     private static let maxMissed = 3
     /// 跳变守卫：新息超过该值视为目标瞬移，重初始化并清零速度。
-    private static let reinitInnovation: Double = 35.9
+    private static let reinitInnovation: Double = 60
     /// 大新息时速度增益衰减半径。
     private static let velocityDampRadius: Double = 16
 

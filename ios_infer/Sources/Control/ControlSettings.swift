@@ -78,8 +78,8 @@ struct ControlSettings: Codable, Equatable {
 
     // MARK: - needaimbot 风格控制律
 
-    /// 相机延迟帧数 D（含整条链路），默认 1 帧，允许小数（1.5 = 一帧半）。
-    var deadtimeFrames: Double = 1.0
+    /// 相机延迟帧数 D（含整条链路），默认 0 帧（画面不滞后），允许小数（1.5 = 一帧半）。
+    var deadtimeFrames: Double = 0.0
     /// 前馈提前量（帧）：在 D 之外再多预测 lead 帧。
     var lead: Double = 1.0
     /// 低段增益：小误差时用，稳。
