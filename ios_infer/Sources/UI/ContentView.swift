@@ -222,9 +222,8 @@ struct ContentView: View {
         VStack(alignment: .leading, spacing: 8) {
             CSToggleRow(
                 title: "锁定保持",
-                hint: "仅最近邻锁定模式生效：保持时间内不换目标",
-                isOn: $vm.control.lockEnabled,
-                enabled: vm.control.targetMode == .nearestNeighborLock
+                hint: "按 trackId 维持同一目标，保持时间内不换、需近 10px 才切",
+                isOn: $vm.control.lockEnabled
             )
             CSToggleRow(
                 title: "连续发送",
@@ -299,7 +298,8 @@ struct ContentView: View {
                 title: "灵敏度 kp",
                 value: $vm.control.kp,
                 range: ControlSettings.Limits.kp,
-                format: "%.2f"
+                format: "%.2f",
+                hint: "u = kp·e / gHat，1 附近配合标定即可 1~2 帧到位"
             )
             CSSliderRow(
                 title: "死区",
@@ -316,18 +316,11 @@ struct ContentView: View {
                 unit: " px"
             )
             CSSliderRow(
-                title: "平滑 / 阻尼",
-                value: $vm.control.smoothing,
-                range: ControlSettings.Limits.smoothing,
+                title: "微分 kd",
+                value: $vm.control.kd,
+                range: ControlSettings.Limits.kd,
                 format: "%.2f",
-                hint: "越大越稳、越滞后；0 = 不平滑"
-            )
-            CSSliderRow(
-                title: "加速度指数",
-                value: $vm.control.accelExponent,
-                range: ControlSettings.Limits.accel,
-                format: "%.2f",
-                hint: "1 = 线性，>1 小误差更细腻"
+                hint: "抑制过冲，0 = 关闭（deadbeat 一般不需要）"
             )
             CSSliderRow(
                 title: "最低置信度",
@@ -351,16 +344,16 @@ struct ContentView: View {
             }
             .pickerStyle(.segmented)
 
-            CSToggleRow(
-                title: "预测补偿",
-                hint: "按目标速度提前给位移，默认关闭",
-                isOn: $vm.control.predictionEnabled
-            )
             CSSliderRow(
-                title: "预测系数",
-                value: $vm.control.predictionGain,
-                range: ControlSettings.Limits.predictionGain,
-                format: "%.2f"
+                title: "延迟补偿 leadMs",
+                value: Binding(
+                    get: { Double(vm.control.leadMs) },
+                    set: { vm.control.leadMs = Int($0.rounded()) }
+                ),
+                range: Double(ControlSettings.Limits.lead.lowerBound)...Double(ControlSettings.Limits.lead.upperBound),
+                format: "%.0f",
+                unit: " ms",
+                hint: "按跟踪速度前推目标点，补偿链路延迟；0 = 不做预测"
             )
         }
     }
@@ -500,7 +493,11 @@ struct ContentView: View {
         CSCollapsibleCard(title: "调试", subtitle: "目标 · 位移 · 参数 JSON", expanded: $showDebug) {
             VStack(alignment: .leading, spacing: 8) {
                 CSInfoRow(label: "当前目标", value: targetText)
+                CSInfoRow(label: "trackId", value: trackText)
                 CSInfoRow(label: "目标中心", value: centerText)
+                CSInfoRow(label: "跟踪速度", value: velocityText)
+                CSInfoRow(label: "误差 e", value: errorText)
+                CSInfoRow(label: "标定 gHat", value: gainText)
                 CSInfoRow(label: "dx / dy", value: deltaText)
                 CSInfoRow(
                     label: "实际发送",
@@ -521,6 +518,19 @@ struct ContentView: View {
                     }
                     .buttonStyle(.bordered)
 
+                    Button {
+                        vm.resetCalibration()
+                    } label: {
+                        Text("重置标定")
+                            .font(.system(size: 13, weight: .semibold))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 9)
+                    }
+                    .buttonStyle(.bordered)
+                }
+                .tint(.white)
+
+                HStack(spacing: 10) {
                     Button {
                         if let url = vm.exportControlURL() {
                             shareItem = ShareItem(url: url)
@@ -596,6 +606,25 @@ struct ContentView: View {
     private var centerText: String {
         guard let result = vm.controlResult, result.hasTarget else { return "-" }
         return String(format: "%.1f, %.1f", result.cx, result.cy)
+    }
+
+    private var trackText: String {
+        let id = vm.controlDebug.trackId
+        return id >= 0 ? "#\(id)" : "-"
+    }
+
+    private var velocityText: String {
+        guard vm.controlDebug.trackId >= 0 else { return "-" }
+        return String(format: "%.0f, %.0f px/s", vm.controlDebug.vx, vm.controlDebug.vy)
+    }
+
+    private var errorText: String {
+        guard vm.controlDebug.trackId >= 0 else { return "-" }
+        return String(format: "%.1f / %.1f", vm.controlDebug.ex, vm.controlDebug.ey)
+    }
+
+    private var gainText: String {
+        String(format: "%.3f", vm.controlDebug.gHat)
     }
 
     private var deltaText: String {

@@ -56,6 +56,8 @@ final class ServerViewModel: ObservableObject {
 
     /// 最近一帧的控制结果（fmt=5 回包里发出去的内容）。
     @Published private(set) var controlResult: ControlResult?
+    /// 跟踪 / 标定调试快照（trackId、速度、误差、gHat）。
+    @Published private(set) var controlDebug = ControlDebug()
     @Published private(set) var controlFps: Double = 0
     @Published private(set) var sendFps: Double = 0
 
@@ -338,6 +340,12 @@ final class ServerViewModel: ObservableObject {
         append("手动脉冲：已打开 120ms 位移窗口")
     }
 
+    /// 在线增益标定归零（换游戏 / 换灵敏度后用）。
+    func resetCalibration() {
+        ControlEngine.shared.resetCalibration()
+        append("在线标定已重置（gHat = 1.000）")
+    }
+
     // MARK: - 服务
 
     private func launchServer() {
@@ -412,6 +420,7 @@ final class ServerViewModel: ObservableObject {
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             self.controlResult = result
+            self.controlDebug = ControlEngine.shared.debug
             self.controlStamps.append(now)
             if result.hasDisplacement {
                 self.sendStamps.append(now)
