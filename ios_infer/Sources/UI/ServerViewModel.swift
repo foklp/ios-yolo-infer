@@ -297,6 +297,18 @@ final class ServerViewModel: ObservableObject {
         }
     }
 
+    /// 清理临时文件：旧模型副本、Documents/tmp、导出 JSON、预览与网络缓存。
+    /// 当前模型和参数配置都会保留。
+    func cleanupTemporaryFiles() {
+        guard !isImportingModel else { return }
+        let result = ModelStore.shared.cleanupTemporaryFiles()
+        previewImage = nil
+        previewDetections = []
+        modelInfo = ModelStore.shared.current()
+        modelNote = result.text
+        append("🧹 \(result.text)")
+    }
+
     // MARK: - 控制参数导入导出
 
     func exportControlURL() -> URL? {

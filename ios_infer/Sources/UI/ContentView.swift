@@ -499,6 +499,23 @@ struct ContentView: View {
                     .disabled(vm.modelInfo == nil || vm.isImportingModel)
                 }
 
+                Button {
+                    vm.cleanupTemporaryFiles()
+                } label: {
+                    Text("清理临时文件")
+                        .font(.system(size: 14, weight: .semibold))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 10)
+                }
+                .buttonStyle(.bordered)
+                .tint(.white)
+                .disabled(vm.isImportingModel)
+
+                Text("清理只删临时产物：旧模型副本、Documents/tmp、导出的 JSON、预览缓存。current.onnx 与参数配置保留。")
+                    .font(.system(size: 10))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+
                 if !vm.modelNote.isEmpty {
                     Text(vm.modelNote)
                         .font(.system(size: 11))

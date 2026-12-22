@@ -36,6 +36,22 @@ enum ModelStoreError: LocalizedError {
     }
 }
 
+/// 一次清理的结果：删了几项、释放多少空间、留下了什么。
+struct CleanupResult {
+    var removedItems = 0
+    var freedBytes: Int64 = 0
+    /// 保留的当前模型文件名（没有模型时为 nil）。
+    var keptModel: String?
+
+    var text: String {
+        guard removedItems > 0 else { return "没有可清理的临时文件" }
+        let size = ByteCountFormatter.string(fromByteCount: freedBytes, countStyle: .file)
+        var line = "已清理 \(removedItems) 项 · 释放 \(size)"
+        if let keptModel { line += " · 保留 \(keptModel)" }
+        return line
+    }
+}
+
 /// 模型文件管理：模型不内置进 IPA，由用户从「文件」里挑一个复制到沙盒。
 ///
 /// 固定目录：`Documents/models/current.<ext>`
@@ -121,6 +137,62 @@ final class ModelStore {
         }
         try fm.removeItem(at: url)
         defaults.removeObject(forKey: keyCurrent)
+    }
+
+    // MARK: - 清理
+
+    /// 清理沙盒里的临时产物，只保留当前模型和 UserDefaults 里的参数配置。
+    ///
+    /// 覆盖：`Documents/models` 里非当前的模型副本（旧 onnx / 拖进来的其他模型）、
+    /// `Documents/tmp`、系统临时目录（导出的参数 JSON 等）、Caches（预览帧与网络缓存）。
+    /// 不会动 `current.onnx` 与开关/参数设置。
+    @discardableResult
+    func cleanupTemporaryFiles() -> CleanupResult {
+        var result = CleanupResult()
+        let keep = currentURL?.standardizedFileURL
+
+        // 1) 模型目录：只留当前模型
+        if let items = try? fm.contentsOfDirectory(
+            at: modelsDirectory,
+            includingPropertiesForKeys: nil,
+            options: []
+        ) {
+            for item in items where item.standardizedFileURL != keep {
+                remove(item, into: &result)
+            }
+        }
+        if let keep { result.keptModel = keep.lastPathComponent }
+
+        // 2) Documents/tmp：部分导入流程会在 Documents 下落临时目录
+        purge(documentsDirectory.appendingPathComponent("tmp", isDirectory: true), into: &result)
+
+        // 3) 系统临时目录：导出的 coresight-control.json、写入过程中的临时副本
+        purge(fm.temporaryDirectory, into: &result)
+
+        // 4) 缓存目录：预览帧、网络缓存
+        if let caches = fm.urls(for: .cachesDirectory, in: .userDomainMask).first {
+            purge(caches, into: &result)
+        }
+        return result
+    }
+
+    private func purge(_ directory: URL, into result: inout CleanupResult) {
+        guard let items = try? fm.contentsOfDirectory(
+            at: directory,
+            includingPropertiesForKeys: nil,
+            options: []
+        ) else { return }
+        for item in items {
+            remove(item, into: &result)
+        }
+    }
+
+    private func remove(_ url: URL, into result: inout CleanupResult) {
+        let size = Self.byteCount(of: url)
+        if (try? fm.removeItem(at: url)) != nil {
+            result.removedItems += 1
+            result.freedBytes += size
+        }
     }
 
     func info(for url: URL) -> ModelInfo {
