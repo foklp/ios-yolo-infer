@@ -27,6 +27,8 @@ struct ControlDebug {
     /// 本帧模型域控制量 u = kp_eff·e + ff（model px）。
     var ux: Double = 0
     var uy: Double = 0
+    /// 本帧是否处于手动测试窗口内（离线回放要据此还原发送窗口）。
+    var manualActive: Bool = false
 }
 
 /// 自瞄控制：ego-free 绝对坐标 + 3 模型 IMM + 2-DOF PTOS 增益 + 速度前馈。
@@ -62,6 +64,8 @@ final class ControlEngine {
     private let defaults = UserDefaults.standard
     private let storageKey = "coresight.control.settings.v1"
     private let tracker = TargetTracker()
+    /// 离线回放用的实例不落地参数，避免覆盖手机上的实战配置。
+    private let persistsSettings: Bool
 
     private var settingsValue: ControlSettings
 
@@ -88,7 +92,8 @@ final class ControlEngine {
 
     private var manualUntilMs: Double = 0
 
-    init() {
+    init(persistsSettings: Bool = true) {
+        self.persistsSettings = persistsSettings
         settingsValue = Self.loadSettings(defaults: defaults, key: storageKey)
     }
 
@@ -140,8 +145,31 @@ final class ControlEngine {
 
     /// 手动测试：开一个短窗口，让接下来的回包带上当前算出的位移。
     func manualPulse() {
+        manualPulse(at: Date().timeIntervalSinceReferenceDate * 1000)
+    }
+
+    /// 指定时刻的手动脉冲：离线回放按日志里的 `manual` 位还原当时的窗口。
+    func manualPulse(at nowMs: Double) {
         lock.lock()
-        manualUntilMs = Date().timeIntervalSinceReferenceDate * 1000 + Self.manualWindowMs
+        manualUntilMs = nowMs + Self.manualWindowMs
+        lock.unlock()
+    }
+
+    /// 回放专用：把手动窗口直接对齐到日志里记录的 manual 位。
+    ///
+    /// 不能用「看到 manual=1 就补一次脉冲」：实战里窗口只在按键那一刻开启，
+    /// 逐帧补脉冲会把窗口往后拖，回放就会比实战多发好几帧位移。
+    func applyManualWindowForReplay(active: Bool, at nowMs: Double) {
+        lock.lock()
+        manualUntilMs = active ? nowMs + Self.manualWindowMs : 0
+        lock.unlock()
+    }
+
+    /// 回放专用：gHat 是跨 session 累积的，回放要把它当作初始条件喂进来。
+    func seedCalibrationForReplay(_ value: Double) {
+        guard Self.gainRange.contains(value) else { return }
+        lock.lock()
+        gHat = value
         lock.unlock()
     }
 
@@ -241,7 +269,8 @@ final class ControlEngine {
                 gHat: gHat,
                 deadtimeFrames: s.deadtimeFrames,
                 mx: viewport.x,
-                my: viewport.y
+                my: viewport.y,
+                manualActive: manualActive
             )
             // 目标丢了就不要跨帧配对标定，避免把两段不同时刻的数据硬算成增益。
             calibrationHistory.removeAll()
@@ -354,7 +383,8 @@ final class ControlEngine {
             my: viewport.y,
             kpEff: kpEff,
             ux: gHat * outX,
-            uy: gHat * outY
+            uy: gHat * outY,
+            manualActive: manualActive
         )
 
         return ControlResult(
@@ -527,6 +557,7 @@ final class ControlEngine {
     }
 
     private func persist(_ value: ControlSettings) {
+        guard persistsSettings else { return }
         guard let data = try? JSONEncoder().encode(value) else { return }
         defaults.set(data, forKey: storageKey)
     }

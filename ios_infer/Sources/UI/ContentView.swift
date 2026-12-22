@@ -622,7 +622,54 @@ struct ContentView: View {
                 }
                 .buttonStyle(.bordered)
                 .tint(.white)
+
+                Toggle("帧日志落盘", isOn: $vm.frameLogEnabled)
+                    .font(.system(size: 13))
+
+                if !vm.frameLogs.isEmpty {
+                    Picker("回放文件", selection: $vm.selectedFrameLog) {
+                        ForEach(vm.frameLogs, id: \.self) { url in
+                            Text(url.lastPathComponent).tag(Optional(url))
+                        }
+                    }
+                    .font(.system(size: 12))
+                }
+
+                HStack(spacing: 10) {
+                    Button {
+                        vm.replaySelectedLog()
+                    } label: {
+                        Text(vm.isReplaying ? "回放中…" : "离线回放")
+                            .font(.system(size: 13, weight: .semibold))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 9)
+                    }
+                    .buttonStyle(.bordered)
+                    .disabled(vm.selectedFrameLog == nil || vm.isReplaying)
+
+                    Button {
+                        if let url = vm.selectedFrameLog {
+                            shareItem = ShareItem(url: url)
+                        }
+                    } label: {
+                        Text("分享日志")
+                            .font(.system(size: 13, weight: .semibold))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 9)
+                    }
+                    .buttonStyle(.bordered)
+                    .disabled(vm.selectedFrameLog == nil)
+                }
+                .tint(.white)
+
+                if !vm.replaySummary.isEmpty {
+                    Text(vm.replaySummary)
+                        .font(.system(size: 10, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
             }
+            .onAppear { vm.refreshFrameLogs() }
         }
     }
 

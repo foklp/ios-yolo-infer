@@ -144,7 +144,8 @@ final class ModelStore {
     /// 清理沙盒里的临时产物，只保留当前模型和 UserDefaults 里的参数配置。
     ///
     /// 覆盖：`Documents/models` 里非当前的模型副本（旧 onnx / 拖进来的其他模型）、
-    /// `Documents/tmp`、系统临时目录（导出的参数 JSON 等）、Caches（预览帧与网络缓存）。
+    /// `Documents/tmp`、`Documents/coresight-logs`（帧日志）、
+    /// 系统临时目录（导出的参数 JSON 等）、Caches（预览帧与网络缓存）。
     /// 不会动 `current.onnx` 与开关/参数设置。
     @discardableResult
     func cleanupTemporaryFiles() -> CleanupResult {
@@ -169,7 +170,10 @@ final class ModelStore {
         // 3) 系统临时目录：导出的 coresight-control.json、写入过程中的临时副本
         purge(fm.temporaryDirectory, into: &result)
 
-        // 4) 缓存目录：预览帧、网络缓存
+        // 4) 帧日志：观测数据，不属于参数配置
+        purge(documentsDirectory.appendingPathComponent("coresight-logs", isDirectory: true), into: &result)
+
+        // 5) 缓存目录：预览帧、网络缓存
         if let caches = fm.urls(for: .cachesDirectory, in: .userDomainMask).first {
             purge(caches, into: &result)
         }

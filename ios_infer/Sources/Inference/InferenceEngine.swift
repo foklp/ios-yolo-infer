@@ -200,7 +200,18 @@ final class InferCore {
         }
 
         // 控制结果始终附在 fmt=5 回包尾部：控制关闭时 dx/dy 为 0，只带原始框。
-        let result = control.evaluate(detections: detections)
+        let nowMs = Date().timeIntervalSinceReferenceDate * 1000
+        let result = control.evaluate(detections: detections, nowMs: nowMs)
+        // 观测日志：记「输入 + 参数 + 输出」，不参与控制，也不改回包内容。
+        FrameLog.shared.record(
+            seq: request.seq,
+            nowMs: nowMs,
+            inferMs: inferMs,
+            detections: detections,
+            result: result,
+            settings: control.settings,
+            debug: control.debug
+        )
         onControl?(result)
         return InferResponse(
             seq: request.seq,

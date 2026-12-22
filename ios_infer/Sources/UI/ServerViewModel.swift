@@ -61,6 +61,58 @@ final class ServerViewModel: ObservableObject {
     @Published private(set) var controlFps: Double = 0
     @Published private(set) var sendFps: Double = 0
 
+    // MARK: 帧日志 / 离线回放
+
+    /// 帧日志开关：默认开，只观测不改控制。
+    @Published var frameLogEnabled = true {
+        didSet {
+            guard oldValue != frameLogEnabled else { return }
+            prefs.set(frameLogEnabled, forKey: frameLogKey)
+            if frameLogEnabled, isListening {
+                _ = FrameLog.shared.startSession()
+            } else {
+                FrameLog.shared.stopSession()
+            }
+            refreshFrameLogs()
+        }
+    }
+    /// 已落盘的 session 列表（新的在前）。
+    @Published private(set) var frameLogs: [URL] = []
+    /// 回放选中的文件。
+    @Published var selectedFrameLog: URL?
+    /// 回放结论摘要。
+    @Published private(set) var replaySummary = ""
+    @Published private(set) var isReplaying = false
+    private let frameLogKey = "coresight.framelog.enabled"
+
+    /// 帧日志文件名列表（调试卡里的选择器用）。
+    func refreshFrameLogs() {
+        frameLogs = FrameLog.shared.sessions()
+        if let selectedFrameLog, !frameLogs.contains(selectedFrameLog) {
+            self.selectedFrameLog = nil
+        }
+        if selectedFrameLog == nil { selectedFrameLog = frameLogs.first }
+    }
+
+    /// 离线回放选中的日志，与实战输出逐帧对比。
+    func replaySelectedLog() {
+        guard let url = selectedFrameLog, !isReplaying else { return }
+        isReplaying = true
+        replaySummary = "回放中…"
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let summary: String
+            do {
+                summary = try FrameReplayer.replay(url).text
+            } catch {
+                summary = error.localizedDescription
+            }
+            DispatchQueue.main.async {
+                self?.replaySummary = summary
+                self?.isReplaying = false
+            }
+        }
+    }
+
     // MARK: 模型
 
     @Published private(set) var modelInfo: ModelInfo?
@@ -119,6 +171,8 @@ final class ServerViewModel: ObservableObject {
         control = ControlEngine.shared.settings
         ModelStore.shared.ensureDirectory()
         modelInfo = ModelStore.shared.current()
+        frameLogEnabled = defaults.object(forKey: frameLogKey) as? Bool ?? true
+        refreshFrameLogs()
         startFpsTimer()
     }
 
@@ -297,16 +351,22 @@ final class ServerViewModel: ObservableObject {
         }
     }
 
-    /// 清理临时文件：旧模型副本、Documents/tmp、导出 JSON、预览与网络缓存。
+    /// 清理临时文件：旧模型副本、Documents/tmp、帧日志、导出 JSON、预览与网络缓存。
     /// 当前模型和参数配置都会保留。
     func cleanupTemporaryFiles() {
         guard !isImportingModel else { return }
+        // 先关掉正在写的日志，避免删了目录还往里写。
+        FrameLog.shared.stopSession()
         let result = ModelStore.shared.cleanupTemporaryFiles()
         previewImage = nil
         previewDetections = []
         modelInfo = ModelStore.shared.current()
         modelNote = result.text
         append("🧹 \(result.text)")
+        if frameLogEnabled, isListening {
+            _ = FrameLog.shared.startSession()
+        }
+        refreshFrameLogs()
     }
 
     // MARK: - 控制参数导入导出
@@ -372,9 +432,15 @@ final class ServerViewModel: ObservableObject {
         server.responder = responder
         tcp = server
         server.start()
+        // 每次开始监听开一份新的帧日志，方便按「一局」回看。
+        if frameLogEnabled, let url = FrameLog.shared.startSession() {
+            append("帧日志: \(url.lastPathComponent)")
+        }
+        refreshFrameLogs()
     }
 
     private func stopServer() {
+        FrameLog.shared.stopSession()
         tcp?.stop()
         tcp = nil
         previewImage = nil
