@@ -295,11 +295,48 @@ struct ContentView: View {
     private var basicParams: some View {
         VStack(alignment: .leading, spacing: 10) {
             CSSliderRow(
-                title: "灵敏度 kp",
-                value: $vm.control.kp,
-                range: ControlSettings.Limits.kp,
+                title: "近距增益 kp_lo",
+                value: $vm.control.kpLo,
+                range: ControlSettings.Limits.kpLo,
                 format: "%.2f",
-                hint: "u = kp·e / gHat，1 附近配合标定即可 1~2 帧到位"
+                hint: "小误差时走这一段，稳；误差远小于 db 时基本只有它"
+            )
+            CSSliderRow(
+                title: "远距增益 kp_hi",
+                value: $vm.control.kpHi,
+                range: ControlSettings.Limits.kpHi,
+                format: "%.2f",
+                hint: "大误差时走这一段，快；两段按误差平方平滑混合"
+            )
+            CSSliderRow(
+                title: "低段拐点 db",
+                value: $vm.control.dbPx,
+                range: ControlSettings.Limits.db,
+                format: "%.1f",
+                unit: " px",
+                hint: "误差 = db 时两段增益取中值，相当于原来的死区"
+            )
+            CSSliderRow(
+                title: "高段拐点 r_acq",
+                value: $vm.control.rAcqPx,
+                range: ControlSettings.Limits.rAcq,
+                format: "%.0f",
+                unit: " px",
+                hint: "误差超过它基本走满 kp_hi"
+            )
+            CSSliderRow(
+                title: "速度前馈 k_ff",
+                value: $vm.control.kFF,
+                range: ControlSettings.Limits.kFF,
+                format: "%.2f",
+                hint: "按目标速度补位移，1.02 = 略微超前，消掉追帧滞后"
+            )
+            CSSliderRow(
+                title: "静止抑制 w_stat",
+                value: $vm.control.wStat,
+                range: ControlSettings.Limits.wStat,
+                format: "%.2f",
+                hint: "μ0（静止模式概率）越大前馈越弱，1 = 静止时完全不给前馈"
             )
             CSSliderRow(
                 title: "死区",
@@ -314,13 +351,6 @@ struct ContentView: View {
                 range: ControlSettings.Limits.maxStep,
                 format: "%.0f",
                 unit: " px"
-            )
-            CSSliderRow(
-                title: "微分 kd",
-                value: $vm.control.kd,
-                range: ControlSettings.Limits.kd,
-                format: "%.2f",
-                hint: "抑制过冲，0 = 关闭（deadbeat 一般不需要）"
             )
             CSSliderRow(
                 title: "最低置信度",
@@ -345,15 +375,20 @@ struct ContentView: View {
             .pickerStyle(.segmented)
 
             CSSliderRow(
-                title: "延迟补偿 leadMs",
-                value: Binding(
-                    get: { Double(vm.control.leadMs) },
-                    set: { vm.control.leadMs = Int($0.rounded()) }
-                ),
-                range: Double(ControlSettings.Limits.lead.lowerBound)...Double(ControlSettings.Limits.lead.upperBound),
-                format: "%.0f",
-                unit: " ms",
-                hint: "按跟踪速度前推目标点，补偿链路延迟；0 = 不做预测"
+                title: "延迟帧数 D",
+                value: $vm.control.deadtimeFrames,
+                range: ControlSettings.Limits.deadtime,
+                format: "%.1f",
+                unit: " 帧",
+                hint: "看到画面比现在晚几帧（含推理与链路），1 帧 ≈ 38ms"
+            )
+            CSSliderRow(
+                title: "前馈提前 lead",
+                value: $vm.control.lead,
+                range: ControlSettings.Limits.leadFrames,
+                format: "%.1f",
+                unit: " 帧",
+                hint: "在延迟之外再多预测几帧，抵消控制周期"
             )
         }
     }
@@ -496,6 +531,11 @@ struct ContentView: View {
                 CSInfoRow(label: "trackId", value: trackText)
                 CSInfoRow(label: "目标中心", value: centerText)
                 CSInfoRow(label: "跟踪速度", value: velocityText)
+                CSInfoRow(label: "模式 μ0", value: muText)
+                CSInfoRow(label: "延迟 D", value: deadtimeText)
+                CSInfoRow(label: "视角位移 M", value: viewportText)
+                CSInfoRow(label: "增益 kp_eff", value: kpEffText)
+                CSInfoRow(label: "控制量 u", value: controlText)
                 CSInfoRow(label: "误差 e", value: errorText)
                 CSInfoRow(label: "标定 gHat", value: gainText)
                 CSInfoRow(label: "dx / dy", value: deltaText)
@@ -621,6 +661,29 @@ struct ContentView: View {
     private var errorText: String {
         guard vm.controlDebug.trackId >= 0 else { return "-" }
         return String(format: "%.1f / %.1f", vm.controlDebug.ex, vm.controlDebug.ey)
+    }
+
+    private var muText: String {
+        guard vm.controlDebug.trackId >= 0 else { return "-" }
+        return String(format: "%.2f（静止）", vm.controlDebug.mu0)
+    }
+
+    private var deadtimeText: String {
+        String(format: "%.1f 帧", vm.controlDebug.deadtimeFrames)
+    }
+
+    private var viewportText: String {
+        String(format: "%.0f / %.0f px", vm.controlDebug.mx, vm.controlDebug.my)
+    }
+
+    private var kpEffText: String {
+        guard vm.controlDebug.trackId >= 0 else { return "-" }
+        return String(format: "%.3f", vm.controlDebug.kpEff)
+    }
+
+    private var controlText: String {
+        guard vm.controlDebug.trackId >= 0 else { return "-" }
+        return String(format: "%.1f / %.1f", vm.controlDebug.ux, vm.controlDebug.uy)
     }
 
     private var gainText: String {

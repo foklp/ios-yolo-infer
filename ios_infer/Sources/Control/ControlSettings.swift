@@ -39,9 +39,9 @@ enum AimPart: String, Codable, CaseIterable, Identifiable {
 
 /// 控制参数。全部持久化、运行中修改立即生效（下一帧就按新参数算）。
 struct ControlSettings: Codable, Equatable {
-    /// 配置版本：2 = deadbeat + Kalman 算法。老配置（无该字段）升级时把 kp 归到新默认值，
-    /// 因为旧 kp 的语义（误差乘系数）和新算法（u = kp·e/gHat）已经不一样了。
-    var configVersion = 2
+    /// 配置版本：3 = ego-free IMM + 2-DOF PTOS + 速度前馈（needaimbot 风格）。
+    /// 老配置（无该字段或 < 3）升级时新参数直接取默认值，旧的 kp / kd / leadMs 只留作兼容不再参与运算。
+    var configVersion = 3
 
     // MARK: 开关
     /// 控制总开关：默认关闭，关闭时只回原始检测框，dx/dy 恒为 0。
@@ -61,20 +61,39 @@ struct ControlSettings: Codable, Equatable {
     var crosshairY: Double = 160
 
     // MARK: 位移计算
-    /// 控制强度：u = kp·e / gHat，1.0 + gHat 收敛后等于 1 帧到位。
+    /// 旧版控制强度：仅作兼容保留，不再参与运算（新算法见下面 kpLo / kpHi）。
     var kp: Double = 1.0
-    /// 死区（像素）：误差绝对值小于该值不产生位移。
+    /// 死区（像素）：误差绝对值小于该值不产生位移（等价于 db 的硬截断补充）。
     var deadzonePx: Double = 3
-    /// 单帧最大位移限幅（像素，逐轴）。
+    /// 单帧最大位移限幅（像素，按向量幅值一起缩）。
     var maxStepPx: Double = 48
-    /// 微分项系数：u += kd·(e − e_prev)，0 = 关闭。
+    /// 旧版微分项：仅作兼容保留。延迟下 D 项是加振不是减振，不再使用。
     var kd: Double = 0
     /// 最低置信度：低于该值的框不参与选目标（不影响回包里的框）。
     var minConfidence: Double = 0.35
     /// 控制超时阈值（毫秒）：由安卓执行端判断，iOS 不用它清零本帧位移。
     var timeoutMs: Int = 150
-    /// 延迟补偿（毫秒）：按跟踪速度把目标点前推，0 = 不做预测。
+    /// 旧版延迟补偿（毫秒）：仅作兼容保留，改用下面以帧为单位的 lead。
     var leadMs: Int = 30
+
+    // MARK: - needaimbot 风格控制律
+
+    /// 相机延迟帧数 D（含整条链路），默认 1 帧，允许小数（1.5 = 一帧半）。
+    var deadtimeFrames: Double = 1.0
+    /// 前馈提前量（帧）：在 D 之外再多预测 lead 帧。
+    var lead: Double = 1.0
+    /// 低段增益：小误差时用，稳。
+    var kpLo: Double = 0.34
+    /// 高段增益：大误差时用，快。
+    var kpHi: Double = 0.85
+    /// 2-DOF 低段拐点（像素）：误差等于 db 时增益取两段中值。
+    var dbPx: Double = 2.6
+    /// 2-DOF 高段拐点（像素）：误差超过它基本走满 kpHi。
+    var rAcqPx: Double = 18
+    /// 速度前馈系数。
+    var kFF: Double = 1.02
+    /// 静止模式抑制：μ0 越大前馈越弱，1 = 完全抑制。
+    var wStat: Double = 1.0
 
     // MARK: 锁定
     /// 锁定保持时间（毫秒）。
@@ -90,13 +109,24 @@ struct ControlSettings: Codable, Equatable {
         static let maxStep = 4.0...320.0
         static let kd = 0.0...0.3
         static let minConfidence = 0.0...0.95
-        /// 延迟补偿范围（毫秒），0 = 关闭预测。
+        /// 延迟补偿范围（毫秒），0 = 关闭预测（旧字段，仅兼容）。
         static let lead = 0...100
         static let lockHold = 50...2000
         static let switchDistance = 10.0...320.0
         /// 准星坐标：按最大支持边长（416）留足，UI 再按当前边长收窄。
         static let crosshair = 0.0...416.0
         static let timeoutOptions = [100, 150, 200]
+
+        /// 相机延迟帧数 D：0~4 帧。
+        static let deadtime = 0.0...4.0
+        /// 前馈提前量：0~4 帧。
+        static let leadFrames = 0.0...4.0
+        static let kpLo = 0.05...1.0
+        static let kpHi = 0.05...1.5
+        static let db = 0.2...40.0
+        static let rAcq = 2.0...120.0
+        static let kFF = 0.0...3.0
+        static let wStat = 0.0...1.0
     }
 
     /// 把任意来源（JSON 导入 / 旧版本存储）的值夹到合法区间。
@@ -112,6 +142,14 @@ struct ControlSettings: Codable, Equatable {
         s.maxSwitchDistancePx = s.maxSwitchDistancePx.clamped(Limits.switchDistance)
         s.crosshairX = s.crosshairX.clamped(Limits.crosshair)
         s.crosshairY = s.crosshairY.clamped(Limits.crosshair)
+        s.deadtimeFrames = s.deadtimeFrames.clamped(Limits.deadtime)
+        s.lead = s.lead.clamped(Limits.leadFrames)
+        s.kpLo = s.kpLo.clamped(Limits.kpLo)
+        s.kpHi = s.kpHi.clamped(Limits.kpHi)
+        s.dbPx = s.dbPx.clamped(Limits.db)
+        s.rAcqPx = s.rAcqPx.clamped(Limits.rAcq)
+        s.kFF = s.kFF.clamped(Limits.kFF)
+        s.wStat = s.wStat.clamped(Limits.wStat)
         if !Limits.timeoutOptions.contains(s.timeoutMs) {
             s.timeoutMs = 150
         }
@@ -120,7 +158,7 @@ struct ControlSettings: Codable, Equatable {
 
     /// 设置项摘要，用于调试区显示。
     var summary: String {
-        "\(targetMode.title) · \(aimPart.title) · kp \(String(format: "%.2f", kp)) · 死区 \(Int(deadzonePx))px"
+        "\(targetMode.title) · \(aimPart.title) · kp \(String(format: "%.2f/%.2f", kpLo, kpHi)) · D \(String(format: "%.1f", deadtimeFrames)) 帧"
     }
 }
 
@@ -133,6 +171,7 @@ extension ControlSettings {
         case targetMode, aimPart, crosshairX, crosshairY
         case kp, deadzonePx, maxStepPx, kd, minConfidence, timeoutMs, leadMs
         case lockHoldMs, maxSwitchDistancePx
+        case deadtimeFrames, lead, kpLo, kpHi, dbPx, rAcqPx, kFF, wStat
     }
 
     init(from decoder: Decoder) throws {
@@ -174,11 +213,20 @@ extension ControlSettings {
         lockHoldMs = int(.lockHoldMs, fallback.lockHoldMs)
         maxSwitchDistancePx = number(.maxSwitchDistancePx, fallback.maxSwitchDistancePx)
 
-        // 老配置的 kp 语义已变（0.6 会让 deadbeat 变成 3~4 帧的慢跟），统一归到新默认值。
+        deadtimeFrames = number(.deadtimeFrames, fallback.deadtimeFrames)
+        lead = number(.lead, fallback.lead)
+        kpLo = number(.kpLo, fallback.kpLo)
+        kpHi = number(.kpHi, fallback.kpHi)
+        dbPx = number(.dbPx, fallback.dbPx)
+        rAcqPx = number(.rAcqPx, fallback.rAcqPx)
+        kFF = number(.kFF, fallback.kFF)
+        wStat = number(.wStat, fallback.wStat)
+
+        // 老配置的 kp 语义已变（误差乘系数），统一归到新默认值；新参数本身就走默认值。
         if configVersion < 2 {
             kp = fallback.kp
         }
-        configVersion = 2
+        configVersion = 3
     }
 }
 
