@@ -138,6 +138,8 @@ final class InferCore {
     private let engine: InferenceEngine?
     private let filter = ClassFilterStore.shared
     private let control = ControlEngine.shared
+    /// 画面全局运动观测：只写日志，不参与控制。
+    private let viewMotion = ViewMotion()
     /// 引擎与 EP Session 在 InferCore 生命周期内常驻；这里只跳过首帧预热统计。
     private var completedInferences = 0
     private let counterLock = NSLock()
@@ -160,6 +162,7 @@ final class InferCore {
         let wantsControl = request.format.wantsControl
         var detections: [Detection] = []
         var inferMs: UInt32 = 0
+        var viewShift: ViewShift?
 
         if let pixelBuffer = Self.pixelBuffer(for: request) {
             if let engine {
@@ -188,6 +191,12 @@ final class InferCore {
                 // 没有模型也要把画面回显出来，方便核对链路。
                 onPreview?(pixelBuffer, [])
             }
+            // 拿到框之后测画面全局运动（框外区域做块匹配，框内的目标不参与）。
+            viewShift = viewMotion.update(
+                pixelBuffer: pixelBuffer,
+                ignoring: detections,
+                inputSize: InputSizeStore.shared.value
+            )
         }
 
         guard wantsControl else {
@@ -210,7 +219,10 @@ final class InferCore {
             detections: detections,
             result: result,
             settings: control.settings,
-            debug: control.debug
+            debug: control.debug,
+            motion: viewShift,
+            measuredMX: viewMotion.accumX,
+            measuredMY: viewMotion.accumY
         )
         onControl?(result)
         return InferResponse(

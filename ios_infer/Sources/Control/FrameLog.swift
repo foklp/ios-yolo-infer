@@ -62,7 +62,8 @@ final class FrameLog {
 
     func record(seq: UInt32, nowMs: Double, inferMs: UInt32,
                 detections: [Detection], result: ControlResult,
-                settings: ControlSettings, debug: ControlDebug) {
+                settings: ControlSettings, debug: ControlDebug,
+                motion: ViewShift?, measuredMX: Double, measuredMY: Double) {
         let detArray: [[Double]] = detections.map {
             [Double($0.x1), Double($0.y1), Double($0.x2), Double($0.y2), Double($0.score), Double($0.classId)]
         }
@@ -80,8 +81,14 @@ final class FrameLog {
                         "ex": debug.ex, "ey": debug.ey, "g": debug.gHat, "mu0": debug.mu0,
                         "D": debug.deadtimeFrames, "mx": debug.mx, "my": debug.my,
                         "kp": debug.kpEff, "ux": debug.ux, "uy": debug.uy,
-                        "manual": debug.manualActive ? 1 : 0],
+                        "manual": debug.manualActive ? 1 : 0,
+                        "mmx": measuredMX.isFinite ? measuredMX : 0,
+                        "mmy": measuredMY.isFinite ? measuredMY : 0],
             ]
+            // 画面全局运动观测量：测不准的帧不写，避免把 NaN 写进 JSON 里。
+            if let motion, motion.dx.isFinite, motion.dy.isFinite, motion.confidence.isFinite {
+                obj["mv"] = [motion.dx, motion.dy, motion.confidence]
+            }
             // sortedKeys：否则同一组参数每次编码的 key 顺序可能不同，会被误判成"参数变了"。
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.sortedKeys]
